@@ -2,7 +2,7 @@
 ## Title: ForeverFarm
 ## Notes: Ranked farming companion for WoW Forever. Farm panel ranked for your class, professions, location and session length; character auto-read, target macros, session + loot tracking, map pins + gathering routes for every zone, navigation arrow + travel planner, SavedVariables export. Prices by AHledger. Dungeon quest tracker: XP still available per dungeon. Professions: recipes worth buying + craft-vs-sell from your mats. Reputation guide: mobs/quests/turn-ins per faction, Darnassus Nightsaber path. Tabbed panel (Farms/Quests/Reps/Profs/Settings) with dropdown filters.
 ## Author: ForeverFarm contributors
-## Version: 0.9.1
+## Version: 0.9.2
 ## OptionalDeps: AHledger, Auctionator
 ## SavedVariables: ForeverFarmDB
 ForeverFarmCore.lua
