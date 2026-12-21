@@ -1,5 +1,23 @@
 # ForeverFarm
 
+## v0.9.6 runecloth cost estimate
+- Reps > Darnassus Summary prices the remaining runecloth
+  ("N stacks (~X at current price)") from the active Auctionator /
+  AHledger scan source; no scan price shows "scan AH for cost"
+  rather than a bundled estimate.
+- The Additional Runecloth turn-in row shows cost per stack and
+  the total for the stacks still needed after quests.
+- Retest: replace folder, `/reload` (chat says v0.9.6), expand
+  Reps > Darnassus.
+
+## v0.9.5 expanded-row collapse fix
+- Clicking an expanded row's header now collapses it on every tab
+  (Farms/Quests/Reps/Profs); clicking another row switches, clicking
+  the same row again re-expands. Header sits above detail frames and
+  the toggle reads current state at click time.
+- Retest: replace folder, `/reload` (chat says v0.9.5), expand a row,
+  click its header to collapse.
+
 A ranked farming companion addon for **WoW Forever**. Instead of telling you the
 single "best" farm in the abstract, ForeverFarm ranks farms for *your*
 character: your class, your professions, your location, your available session
