@@ -1,4 +1,4 @@
--- ForeverFarm v0.9.4 — ranked farming
+-- ForeverFarm v0.9.5 — ranked farming
 -- companion addon for WoW Forever .
 -- Dashboard = brain (prices, rankings). This addon = hands + eyes:
 --   * character auto-read (class/professions/recipes/stats/gear/gold/bags/rep)
@@ -2592,6 +2592,31 @@ local function DetailEstHeight(text, width, size)
   return lines * (size + 5)
 end
 
+
+-- v0.9.5: row header owns expand/collapse. Toggle reads CURRENT
+-- expandedName at click time (not a captured flag, which went stale
+-- if a rebuild was interrupted -> row could swap but never collapse),
+-- and the header sits above all detail frames so nothing covers it.
+local function MakeRowHeader(row, key)
+  local headerBtn = CreateFrame("Button", nil, row)
+  headerBtn:SetPoint("TOPLEFT", 0, 0)
+  headerBtn:SetPoint("TOPRIGHT", 0, 0)
+  headerBtn:SetHeight(26)
+  if headerBtn.EnableMouse then headerBtn:EnableMouse(true) end
+  if headerBtn.RegisterForClicks then
+    Safe(headerBtn.RegisterForClicks, headerBtn, "AnyUp")
+  end
+  if headerBtn.SetFrameLevel and row.GetFrameLevel then
+    Safe(headerBtn.SetFrameLevel, headerBtn, (row:GetFrameLevel() or 1) + 50)
+  end
+  headerBtn:SetScript("OnClick", function()
+    if expandedName == key then expandedName = nil
+    else expandedName = key end
+    RefreshPanel()
+  end)
+  return headerBtn
+end
+
 local function NewDetail(row, key)
   local width = (row.GetWidth and row:GetWidth()) or PanelContentWidth()
   local d = { row = row, key = key, width = width, inner = width - 20,
@@ -2599,6 +2624,7 @@ local function NewDetail(row, key)
   function d:Section(title)
     if self.y < -34 then self.y = self.y - 8 end
     local band = CreateFrame("Frame", nil, self.row, "BackdropTemplate")
+    if band.EnableMouse then band:EnableMouse(false) end
     band:SetSize(self.inner, 24)
     band:SetPoint("TOPLEFT", 10, self.y)
     if band.SetBackdrop then
@@ -2643,6 +2669,7 @@ local function NewDetail(row, key)
       DetailEstHeight(right, rightWidth, 12) + 6)
     if self.zebra then
       local band = CreateFrame("Frame", nil, self.row, "BackdropTemplate")
+    if band.EnableMouse then band:EnableMouse(false) end
       band:SetSize(self.inner, h)
       band:SetPoint("TOPLEFT", 10, self.y)
       if band.SetBackdrop then
@@ -2713,14 +2740,7 @@ local function BuildRow(parent, farm, rank, y)
   -- v0.3.4: explicit header strip owns the expand/collapse click.
   -- (Whole-row OnClick proved unreliable once expanded - child
   -- buttons/body covered it and stale rows could linger on top.)
-  local headerBtn = CreateFrame("Button", nil, row)
-  headerBtn:SetPoint("TOPLEFT", 0, 0)
-  headerBtn:SetPoint("TOPRIGHT", 0, 0)
-  headerBtn:SetHeight(26)
-  headerBtn:SetScript("OnClick", function()
-    expandedName = expanded and nil or farm.name
-    RefreshPanel()
-  end)
+  local headerBtn = MakeRowHeader(row, farm.name)
   local head = headerBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   head:SetPoint("TOPLEFT", 10, -6)
   -- Reserve a fixed right column for the g/hr value so long titles
@@ -2988,14 +3008,7 @@ local function BuildQuestRow(parent, rowData, rank, y)
     if expanded then row:SetBackdropColor(0.16, 0.12, 0.05, 0.95)
     else row:SetBackdropColor(0.05, 0.04, 0.03, 0.85) end
   end
-  local headerBtn = CreateFrame("Button", nil, row)
-  headerBtn:SetPoint("TOPLEFT", 0, 0)
-  headerBtn:SetPoint("TOPRIGHT", 0, 0)
-  headerBtn:SetHeight(26)
-  headerBtn:SetScript("OnClick", function()
-    expandedName = expanded and nil or ("quests:" .. d.name)
-    RefreshPanel()
-  end)
+  local headerBtn = MakeRowHeader(row, "quests:" .. d.name)
   local head = headerBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   head:SetPoint("TOPLEFT", 10, -6)
   head:SetPoint("TOPRIGHT", -112, -6)
@@ -3462,14 +3475,7 @@ local function BuildProfRow(parent, rowData, rank, y)
     if expanded then row:SetBackdropColor(0.16, 0.12, 0.05, 0.95)
     else row:SetBackdropColor(0.05, 0.04, 0.03, 0.85) end
   end
-  local headerBtn = CreateFrame("Button", nil, row)
-  headerBtn:SetPoint("TOPLEFT", 0, 0)
-  headerBtn:SetPoint("TOPRIGHT", 0, 0)
-  headerBtn:SetHeight(26)
-  headerBtn:SetScript("OnClick", function()
-    expandedName = expanded and nil or key
-    RefreshPanel()
-  end)
+  local headerBtn = MakeRowHeader(row, key)
   local head = headerBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   head:SetPoint("TOPLEFT", 10, -6)
   head:SetPoint("TOPRIGHT", -112, -6)
@@ -3754,14 +3760,7 @@ local function BuildRepRow(parent, rowData, rank, y)
     elseif fac.featured then row:SetBackdropColor(0.10, 0.10, 0.04, 0.95)
     else row:SetBackdropColor(0.05, 0.04, 0.03, 0.85) end
   end
-  local headerBtn = CreateFrame("Button", nil, row)
-  headerBtn:SetPoint("TOPLEFT", 0, 0)
-  headerBtn:SetPoint("TOPRIGHT", 0, 0)
-  headerBtn:SetHeight(26)
-  headerBtn:SetScript("OnClick", function()
-    expandedName = expanded and nil or ("reps:" .. fac.name)
-    RefreshPanel()
-  end)
+  local headerBtn = MakeRowHeader(row, "reps:" .. fac.name)
   local standingText = "standing unknown"
   if rowData.sid then
     standingText = STANDING_NAMES[rowData.sid] or "?"
@@ -3796,7 +3795,7 @@ local function BuildRepRow(parent, rowData, rank, y)
   local height = 26
   if expanded then
     local d = NewDetail(row, "reps:" .. fac.name)
-    -- v0.9.4 trimmed summary: standing, rep to Exalted, quest rep
+    -- v0.9.5 trimmed summary: standing, rep to Exalted, quest rep
     -- left; Darnassus adds runecloth-after-quests + turn-in NPC.
     -- Rewards/notes/mount pricing removed; detail lives in the
     -- Mob farms / Quests left / Repeatable turn-ins sections below.
@@ -4057,7 +4056,7 @@ local function BuildSettingsRows(child)
   r, h = SettingsTextBlock(child, y, "Prices & data", priceLines)
   rows[#rows + 1] = r; y = y - h - 6
 
-  local version = "0.9.4"
+  local version = "0.9.5"
   if GetAddOnMetadata then
     version = Safe(GetAddOnMetadata, ADDON, "Version") or version
   end
@@ -4788,7 +4787,7 @@ local function OnEventHandler(_, event, ...)
             function() pcall(RefreshPins, false) end)
     end
     if db.currentMob then pcall(ApplyMacro, db.currentMob) end
-    Print("v0.9.4 loaded. /ffarm for the panel (Farms/Quests/Reps/Profs/Settings), /ffarm help for commands.")
+    Print("v0.9.5 loaded. /ffarm for the panel (Farms/Quests/Reps/Profs/Settings), /ffarm help for commands.")
 
   elseif event == "BANKFRAME_OPENED" then
     pcall(ScanBank)

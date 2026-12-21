@@ -1,4 +1,12 @@
-# ForeverFarm v0.9.4 — Install & Test
+# ForeverFarm v0.9.5 — Install & Test
+
+## v0.9.5 expanded-row collapse fix
+- Clicking an expanded row's header now collapses it on every tab
+  (Farms/Quests/Reps/Profs); clicking another row switches, clicking
+  the same row again re-expands. Header sits above detail frames and
+  the toggle reads current state at click time.
+- Retest: replace folder, `/reload` (chat says v0.9.5), expand a row,
+  click its header to collapse.
 
 Commands: `/ffarm` (or `/foreverfarm`).
 
@@ -6,7 +14,7 @@ Free, visible code, official APIs only, no automation: every protected
 action needs your click. See the repository README for features, price
 sources (Auctionator/AHledger), and ToS-safe design notes.
 
-## v0.9.4 trimmed Reps summary
+## v0.9.5 trimmed Reps summary
 - Expanded faction rows now open with a short Summary only: standing
   (+ rep to next standing), rep to Exalted, and quest rep left
   (with quest count). Rewards/notes paragraphs and the fastest-path
@@ -17,7 +25,7 @@ sources (Auctionator/AHledger), and ToS-safe design notes.
   cloth turn-in NPC (Raedon Duskstriker, Darnassus). Quest-rep-by-
   zone, from-Honored/Revered variants, all-runecloth math, and
   mount/riding pricing removed.
-- Retest: replace folder, `/reload` (chat says v0.9.4), expand
+- Retest: replace folder, `/reload` (chat says v0.9.5), expand
   Reps > Darnassus and another faction — summary is 3-5 lines,
   details below unchanged.
 
