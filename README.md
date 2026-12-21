@@ -1,5 +1,40 @@
 # ForeverFarm
 
+## v1.1.0 prerequisite quest chains + navigate to next quest
+- Quests and Reps quest entries no longer say "Chain: finish
+  quest #### first". Each uncompleted quest gets a prominent
+  **Navigate to next quest: <name>** button (or "Navigate to:
+  <quest>" when the chain is already clear) that arms map pins +
+  navigation arrow + travel plan (hearth/boat/gryphon legs) to
+  the FIRST uncompleted prerequisite step's pickup.
+- **Prerequisite chain (N steps)** toggle expands the full
+  ordered chain: numbered steps with quest level, pickup NPC /
+  zone / coords, turn-in NPC, gold (Quests) or rep (Reps) value,
+  a Pins button per located step, completed steps checked off,
+  "complete ONE of" alternative groups (class/faction variants
+  filtered to your character), chain total incl. the target, and
+  the target quest last, highlighted.
+- **Auto-advance:** while chain navigation is armed, turning in
+  the navigated quest re-arms pins/nav to the following step and
+  announces it in chat ("Quest complete - next: ..."). Finishing
+  the target announces chain complete and clears nav. The world
+  map does not pop open on auto-advance. `/ffarm clear` (or Clear
+  map) stops auto-advance.
+- Chain data: QuestieDB Forever preQuestGroup/preQuestSingle +
+  CMaNGOS classic-db quest_template PrevQuestId/ExclusiveGroup
+  (tools/gen-quest-chains.py -> ForeverFarmQuestChains.lua).
+  Coverage: 440 of 795 dungeon+rep target quests have prereq
+  chains (177/320 dungeon, 280/524 rep; the rest have no
+  prerequisites). 1,077 quest infos bundled. Gold/XP/rep values
+  are classic baseline; Forever may retune. Item-started steps
+  (e.g. General Drakkisath's Command) show the item as pickup
+  with no map pin.
+- Retest: replace folder, `/reload` (chat says v1.1.0),
+  `/ffarm quests`, expand Upper Blackrock Spire, click
+  "Navigate to next quest" on Egg Collection, open its
+  Prerequisite chain, turn in the navigated quest and watch nav
+  auto-advance. Same in Reps > Darnassus quest list.
+
 ## v1.0.0 typography & visual polish
 - One type system across panel/HUD: Friz Quadrata headers/body
   (GameFontNormalLarge/GameFontHighlight templates) with soft drop
