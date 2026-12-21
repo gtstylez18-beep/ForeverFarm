@@ -1,0 +1,13 @@
+# Release archives
+*.zip
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp
+*~
+
+# Local test artifacts
+*.log
+WoWCombatLog.txt
+SavedVariables/

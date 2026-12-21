@@ -1,0 +1,118 @@
+# ForeverFarm
+
+A ranked farming companion addon for **WoW Forever**. Instead of telling you the
+single "best" farm in the abstract, ForeverFarm ranks farms for *your*
+character: your class, your professions, your location, your available session
+length, and today's auction-house prices.
+
+Free, open, and built only on Blizzard's official addon API. No automation:
+every protected action requires your own click or keypress.
+
+<!-- Screenshots: add panel / route map / navigation arrow screenshots here,
+     e.g. ![Farm panel](docs/panel.png) -->
+
+## Features
+
+- **Ranked farm list, discovery-first** — expandable rows (rank, name, zone,
+  gold/hour); click a row for the full drop table with chance, price, and
+  demand, plus Start Farm / Macro / Pins / Spawn map.
+- **Total-value stacking** — a farm's number is mob drops + cloth/vendor +
+  skinning (if you know it) + nearby gathering nodes, with the breakdown shown
+  per row. A mediocre mob next to thorium veins can beat the headline farm.
+- **All 9 classes** — class-specific dungeon/solo farms (rogue pickpocket
+  loops, mage AoE, hunter tribute, paladin undead AoE, …), tagged with
+  requirements and checked against your scanned character. Other classes'
+  farms are hidden by default.
+- **Gathering routes for every zone** — Mining and Herbalism routes computed
+  from node spawn data: full-map, terrain-followable loops paced to node
+  respawn, drawn on the world map as a line with numbered waypoints.
+- **Navigation arrow + travel planner** — Zygor/RestedXP-style arrow with
+  distance and ETA; the planner knows your hearthstone bind/cooldown, flight
+  points, boats, and tram, and recommends the fastest way to the farm.
+- **Session-length ranking** — 15/30/60/120-minute selector; ranking is
+  effective gold/hour *after* travel, so a distant farm correctly loses when
+  you only have half an hour. Includes a **Rotation** view: three varied
+  farms within ~15% of top value, so sessions don't get boring.
+- **Session HUD** — timer, kills, average kill time, gold looted, loot value
+  split vendor vs auction house, and actual vs projected gold/hour.
+- **Character auto-read** — class, professions, known recipes, stats, gear,
+  gold, and reputations read in-game via official APIs and saved for export.
+- **Map pins** — small Questie-style dots; preview any farm's zone from
+  anywhere to decide where to fly. One-click **Clear map**.
+
+## Prices: Auctionator / AHledger
+
+ForeverFarm does not scan the auction house itself and never touches the
+network (addons can't). It reprices from data you already collect:
+
+1. Install [Auctionator](https://www.curseforge.com/wow/addons/auctionator)
+   and/or AHledger.
+2. Run a scan at the auction house like you normally do.
+3. Close the AH window — ForeverFarm detects it and reprices everything
+   automatically. No `/reload` needed.
+
+The panel's Prices row (**Auto / Auctionator / AHledger + Refresh**) shows
+each dataset's age; **Auto** uses whichever addon scanned most recently.
+Before your first scan, bundled estimates are used and labeled as such.
+Farm values, routes, skinning, and HUD loot values all recompute from
+current prices, so the ranking re-sorts with the market.
+
+## Install
+
+1. Download the latest release zip (or clone this repo) and copy the
+   **ForeverFarm** folder into your WoW Forever AddOns folder:
+   `World of Warcraft\_classic_\Interface\AddOns\ForeverFarm\`
+   (the folder containing your other addons; the path segment may differ).
+   Final check: `...\Interface\AddOns\ForeverFarm\ForeverFarm.toc` exists —
+   not nested twice.
+2. Fully restart the game the first time.
+3. At character select → **AddOns** → enable **ForeverFarm** (tick
+   "Load out of date AddOns" if the client flags the interface version).
+4. Log in and type `/ffarm` (or click the minimap button).
+
+See `ForeverFarm/INSTALL.md` for the full test checklist and slash commands
+(`/ffarm prices`, `/ffarm pins debug`, `/ffarm nav`, …).
+
+## ToS-safe design
+
+ForeverFarm is designed to stay inside Blizzard's
+[UI Add-On Development Policy](https://us.forums.blizzard.com/en/wow/t/ui-add-on-development-policy/24534)
+and the WoW EULA:
+
+- **Official Lua API only** — no memory reading, packet inspection, DLLs,
+  injection, or external programs interacting with the game.
+- **No automation** — one hardware event, one protected action. The target
+  button is a secure button you press; macros are created out of combat;
+  nothing casts, moves, loots, vendors, mails, or posts auctions for you.
+- **No secret-value workarounds** — where Forever restricts combat data,
+  the addon skips it (`issecretvalue` guards); it does not register for
+  combat-log events. Kill times come from `PARTY_KILL` and, optionally, the
+  sanctioned `WoWCombatLog.txt` file parsed outside the game.
+- **No network access from the addon** (impossible in the sandbox anyway) —
+  data leaves only via SavedVariables files you choose to upload.
+- **Prices read from other addons' public data** — no aggressive AH scanning
+  of our own, no auto-buy/bid/cancel/post.
+- **Free, visible, unobfuscated code; no ads, donations, or premium gates.**
+
+No addon can be *guaranteed* against future policy changes, but ForeverFarm
+sits in the same established category as Questie, GatherMate, and
+Auctionator: display, bookkeeping, and guidance — you still play the game.
+
+## Credits & data sources
+
+- **AHledger** — auction-house price data and market methodology; bundled
+  price snapshot credited to AHledger (Normal Alliance US).
+- **QuestieDB** (Questie project) — bundled mob/node spawn data derived from
+  QuestieDB Forever, used under the GNU General Public License v3.0. See
+  [Questie/QuestieDB](https://github.com/Questie/QuestieDB).
+- **Auctionator** — price API integration.
+- Drop chances and class-farm gold/hour figures are modeled estimates
+  (labeled in-game) and will be calibrated against measured session data.
+
+## License
+
+Addon code: MIT (see `LICENSE`). Bundled spawn data derived from QuestieDB
+remains under GPL-3.0 as noted above; price snapshots are credited to
+AHledger. World of Warcraft and WoW Forever are trademarks of their
+respective owners; this is an unofficial fan-made addon, not affiliated
+with or endorsed by Blizzard Entertainment.
