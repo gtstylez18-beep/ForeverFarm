@@ -1,4 +1,4 @@
--- ForeverFarm v0.9.0 — ranked farming
+-- ForeverFarm v0.9.1 — ranked farming
 -- companion addon for WoW Forever .
 -- Dashboard = brain (prices, rankings). This addon = hands + eyes:
 --   * character auto-read (class/professions/recipes/stats/gear/gold/bags/rep)
@@ -15,11 +15,21 @@
 
 local ADDON = "ForeverFarm"
 ForeverFarmDB = ForeverFarmDB or {}
+-- Guard data-file globals: if a data file failed to load, degrade
+-- to empty tables instead of erroring the whole addon.
+ForeverFarmData = ForeverFarmData or {}
+ForeverFarmRoutes = ForeverFarmRoutes or {}
+ForeverFarmClassFarms = ForeverFarmClassFarms or {}
+ForeverFarmTravel = ForeverFarmTravel or {}
+ForeverFarmProfessions = ForeverFarmProfessions or {}
+ForeverFarmDungeonQuests = ForeverFarmDungeonQuests or {}
+ForeverFarmReputations = ForeverFarmReputations or {}
 
 local db
 local session = nil
 local pullTimes = {}
 local targetButton, panel, hud, minimapBtn
+local EnsureMinimapButton  -- forward (Settings checkbox + slash use it)
 local pendingMacro = nil      -- mob name queued until out of combat
 local selectedFarm = nil
 local expandedName = nil
@@ -3789,6 +3799,9 @@ local function SettingCheck(parent, x, y, key, label)
   cb:SetScript("OnClick", function(self)
     db.settings[key] = self:GetChecked() and true or false
     if key == "routeNodes" then RefreshPins(false) end
+    if key == "minimapButton" and EnsureMinimapButton then
+      EnsureMinimapButton()
+    end
     if key == "skinning" or key == "stackNodes"
        or key == "showOtherClasses" or key == "questMyLevel"
        or key == "questHideDone" then RefreshPanel() end
@@ -3869,7 +3882,8 @@ local function BuildSettingsRows(child)
       { "navLock", "Lock arrow" } } },
     { "Session & display", {
       { "hudSessionOnly", "HUD only in session" },
-      { "combatLog", "Combat log" } } },
+      { "combatLog", "Combat log" },
+      { "minimapButton", "Minimap button" } } },
   }
   for _, g in ipairs(groups) do
     local row = CreateFrame("Frame", nil, child)
@@ -3903,7 +3917,7 @@ local function BuildSettingsRows(child)
   r, h = SettingsTextBlock(child, y, "Prices & data", priceLines)
   rows[#rows + 1] = r; y = y - h - 6
 
-  local version = "0.9.0"
+  local version = "0.9.1"
   if GetAddOnMetadata then
     version = Safe(GetAddOnMetadata, ADDON, "Version") or version
   end
@@ -3918,6 +3932,8 @@ local function BuildSettingsRows(child)
       " clear map pins/route|r",
     MUTED .. "/ffarm pins [off|force|debug|size]|r" .. PARCH ..
       " · " .. MUTED .. "/ffarm nav [off|lock|scale]|r",
+    MUTED .. "/ffarm minimap [show|hide|reset]|r" .. PARCH ..
+      " minimap button · drag it around the minimap|r",
     MUTED .. "/ffarm prices [auto|auctionator|ahledger|debug]|r" ..
       PARCH .. " · " .. MUTED .. "/ffarm opts marker|mark|pet|r",
     MUTED .. "ForeverFarm v" .. version ..
@@ -4345,33 +4361,114 @@ local function TogglePanel()
   else panel:Show(); RefreshPanel() end
 end
 
-local function CreateMinimapButton()
-  local b = CreateFrame("Button", "ForeverFarmMinimapButton", Minimap)
-  b:SetSize(32, 32)
-  b:SetFrameStrata("MEDIUM")
-  b:SetPoint("TOPLEFT", Minimap, "TOPLEFT", 0, 0)
-  local icon = b:CreateTexture(nil, "BACKGROUND")
-  icon:SetSize(20, 20); icon:SetPoint("CENTER")
-  icon:SetTexture("Interface\\Icons\\INV_Misc_Coin_01")
-  local border = b:CreateTexture(nil, "OVERLAY")
-  border:SetSize(52, 52); border:SetPoint("TOPLEFT")
-  border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
-  b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-  b:SetScript("OnClick", function(_, btn)
-    if btn == "RightButton" then
-      if session then StopSession() else Print("No session. Left-click for farm panel.") end
-    else TogglePanel() end
-  end)
-  b:SetScript("OnEnter", function(self)
-    if GameTooltip then
-      GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-      GameTooltip:AddLine(GOLD .. "ForeverFarm|r")
-      GameTooltip:AddLine("Left-click: farm panel · Right-click: stop session", 0.9, 0.86, 0.75)
-      GameTooltip:Show()
-    end
-  end)
-  b:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
-  return b
+local function OpenPanelTab(tab)
+  if not panel then panel = CreatePanel() end
+  panel:Show(); SetPanelTab(tab); RefreshPanel()
+end
+
+----------------------------------------------------------------------
+-- Minimap button (v0.9.1 robust restore)
+-- v0.9.0 created it once at ADDON_LOADED, TOPLEFT of Minimap at
+-- MEDIUM strata: minimap addons loading later (SexyMap-style square
+-- minimaps, button collectors) could bury/reparent/hide it, other
+-- buttons/clock covered the corner, and an error in HUD/target
+-- creation before it meant it never existed. Now: created first,
+-- re-ensured on PLAYER_LOGIN and on short delays, HIGH strata,
+-- positioned by persisted angle on the minimap rim, draggable.
+----------------------------------------------------------------------
+local MINIMAP_DEFAULT_ANGLE = 215  -- degrees, lower-left rim
+
+local function PositionMinimapButton()
+  if not minimapBtn then return end
+  local angle = (db and db.settings and db.settings.minimapAngle)
+                or MINIMAP_DEFAULT_ANGLE
+  local rad = math.rad(angle)
+  minimapBtn:ClearAllPoints()
+  if Minimap then
+    local w = Minimap:GetWidth() or 140
+    local h = Minimap:GetHeight() or 140
+    local rx, ry = w / 2 + 2, h / 2 + 2
+    minimapBtn:SetPoint("CENTER", Minimap, "CENTER",
+                        math.cos(rad) * rx, math.sin(rad) * ry)
+  else
+    minimapBtn:SetPoint("TOPRIGHT", UIParent, "TOPRIGHT", -120, -120)
+  end
+end
+
+EnsureMinimapButton = function()
+  if ForeverFarmCore and ForeverFarmCore.EnsureMinimap then
+    minimapBtn = ForeverFarmCore.EnsureMinimap()
+    return minimapBtn
+  end
+  if not minimapBtn then
+    local parent = Minimap or UIParent
+    local b = CreateFrame("Button", "ForeverFarmMinimapButton", parent)
+    b:SetSize(32, 32)
+    local icon = b:CreateTexture(nil, "BACKGROUND")
+    icon:SetSize(20, 20); icon:SetPoint("CENTER")
+    icon:SetTexture("Interface\\Icons\\INV_Misc_Coin_01")
+    local border = b:CreateTexture(nil, "OVERLAY")
+    border:SetSize(52, 52); border:SetPoint("TOPLEFT")
+    border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+    b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    b:RegisterForDrag("LeftButton")
+    b:SetScript("OnDragStart", function(self)
+      self._dragging = true; self._dragMoved = false
+    end)
+    b:SetScript("OnDragStop", function(self)
+      self._dragging = false
+    end)
+    b:SetScript("OnUpdate", function(self)
+      if not self._dragging or not Minimap then return end
+      local cx, cy = Minimap:GetCenter()
+      if not cx then return end
+      local scale = UIParent and UIParent:GetEffectiveScale() or 1
+      local mx, my = GetCursorPosition()
+      mx, my = mx / scale, my / scale
+      local angle = math.deg(math.atan2(my - cy, mx - cx))
+      if db and db.settings then db.settings.minimapAngle = angle end
+      self._dragMoved = true
+      PositionMinimapButton()
+    end)
+    b:SetScript("OnClick", function(self, btn)
+      if self._dragMoved then self._dragMoved = false; return end
+      if btn == "RightButton" then
+        if IsShiftKeyDown and IsShiftKeyDown() then
+          if session then StopSession()
+          else Print("No session running.") end
+        else OpenPanelTab("settings") end
+      else TogglePanel() end
+    end)
+    b:SetScript("OnEnter", function(self)
+      if GameTooltip then
+        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        GameTooltip:AddLine(GOLD .. "ForeverFarm|r")
+        GameTooltip:AddLine("Left-click: panel (last tab)", 0.9, 0.86, 0.75)
+        GameTooltip:AddLine("Right-click: Settings tab", 0.9, 0.86, 0.75)
+        GameTooltip:AddLine("Drag: move around minimap · Shift+right-click: stop session",
+                            0.62, 0.56, 0.44)
+        GameTooltip:Show()
+      end
+    end)
+    b:SetScript("OnLeave", function()
+      if GameTooltip then GameTooltip:Hide() end
+    end)
+    minimapBtn = b
+  end
+  -- Re-assert parent/strata/visibility every ensure: a minimap addon
+  -- that loaded after us may have reparented, restacked or hidden it.
+  if Minimap and minimapBtn:GetParent() ~= Minimap then
+    minimapBtn:SetParent(Minimap)
+  end
+  minimapBtn:SetFrameStrata("HIGH")
+  if Minimap and Minimap.GetFrameLevel then
+    minimapBtn:SetFrameLevel((Minimap:GetFrameLevel() or 0) + 10)
+  end
+  PositionMinimapButton()
+  local show = not (db and db.settings)
+               or db.settings.minimapButton ~= false
+  if show then minimapBtn:Show() else minimapBtn:Hide() end
+  return minimapBtn
 end
 
 ----------------------------------------------------------------------
@@ -4388,7 +4485,7 @@ for _, ev in ipairs({ "ADDON_LOADED", "PLAYER_LOGIN", "PLAYER_TARGET_CHANGED",
   frame:RegisterEvent(ev)
 end
 
-frame:SetScript("OnEvent", function(_, event, ...)
+local function OnEventHandler(_, event, ...)
   if event == "ADDON_LOADED" then
     if (...) ~= ADDON then return end
         db = ForeverFarmDB
@@ -4405,7 +4502,8 @@ frame:SetScript("OnEvent", function(_, event, ...)
                        navScale = 1, questMyLevel = false,
                        questHideDone = true, profFreqMin = 0, profFilter = "All",
                        repSort = "closest", repQuestSort = "rep", repGold = true,
-                       panelTab = "farms", farmKind = "all" }
+                       panelTab = "farms", farmKind = "all",
+                       minimapButton = true, minimapAngle = 215 }
     for k, v in pairs(defaults) do
       if db.settings[k] == nil then db.settings[k] = v end
     end
@@ -4434,15 +4532,21 @@ frame:SetScript("OnEvent", function(_, event, ...)
         Print(ForeverFarmPrices.Label())
       end
     end
-    targetButton = CreateTargetButton()
-    hud = CreateHUD()
-    minimapBtn = CreateMinimapButton()
-    navArrow = CreateNavArrow()
+    -- Minimap button first + pcall-guarded siblings, so a failure
+    -- elsewhere can never leave the user without an entry point.
+    pcall(EnsureMinimapButton)
+    local okT, tb = pcall(CreateTargetButton); if okT then targetButton = tb end
+    local okH, hf = pcall(CreateHUD); if okH then hud = hf end
+    local okN, nf = pcall(CreateNavArrow); if okN then navArrow = nf end
+    if C_Timer and C_Timer.After then
+      C_Timer.After(2, function() pcall(EnsureMinimapButton) end)
+      C_Timer.After(6, function() pcall(EnsureMinimapButton) end)
+    end
     if WorldMapFrame and WorldMapFrame.HookScript then
       WorldMapFrame:HookScript("OnShow", function() RefreshPins(false) end)
     end
     if db.currentMob then ApplyMacro(db.currentMob) end
-    Print("v0.9.0 loaded. /ffarm for the panel (Farms/Quests/Reps/Profs/Settings), /ffarm help for commands.")
+    Print("v0.9.1 loaded. /ffarm for the panel (Farms/Quests/Reps/Profs/Settings), /ffarm help for commands.")
 
   elseif event == "BANKFRAME_OPENED" then
     ScanBank()
@@ -4487,6 +4591,7 @@ frame:SetScript("OnEvent", function(_, event, ...)
     end
 
   elseif event == "PLAYER_LOGIN" then
+    pcall(EnsureMinimapButton)
     local c = ScanCharacter()
     Print("Character scanned: " .. (c.name or "?") .. " lvl " .. (c.level or "?") ..
           " " .. (c.class or "") .. ", " .. Money(c.goldCopper) ..
@@ -4564,6 +4669,14 @@ frame:SetScript("OnEvent", function(_, event, ...)
     end
     Safe(ScanCharacter)
   end
+end
+
+frame:SetScript("OnEvent", function(_, event, ...)
+  local ok, err = pcall(OnEventHandler, _, event, ...)
+  if not ok then
+    Print("error on " .. tostring(event) .. ": " .. tostring(err)
+          .. " — please screenshot this for a fix.")
+  end
 end)
 
 ----------------------------------------------------------------------
@@ -4571,7 +4684,10 @@ end)
 ----------------------------------------------------------------------
 SLASH_FOREVERFARM1 = "/ffarm"
 SLASH_FOREVERFARM2 = "/foreverfarm"
-SlashCmdList["FOREVERFARM"] = function(input)
+-- Core (loaded first) already registered the slash command and
+-- minimap button; install the real handler into it. Fall back to
+-- direct registration if core is somehow missing.
+local function ForeverFarmSlashHandler(input)
   local cmd, rest = (input or ""):match("^(%S*)%s*(.-)$")
   cmd = (cmd or ""):lower()
   if cmd == "profs" or cmd == "professions" then
@@ -4721,6 +4837,22 @@ SlashCmdList["FOREVERFARM"] = function(input)
       end
       if P.repriceError then Print("  Reprice error: " .. P.repriceError) end
     end
+  elseif cmd == "minimap" then
+    local sub = rest:lower():gsub("%s+", "")
+    if sub == "hide" then
+      db.settings.minimapButton = false; EnsureMinimapButton()
+      Print("Minimap button hidden. /ffarm minimap show to restore.")
+    elseif sub == "reset" then
+      db.settings.minimapButton = true
+      db.settings.minimapAngle = 215
+      EnsureMinimapButton()
+      Print("Minimap button reset to lower-left of the minimap.")
+    elseif sub == "show" or sub == "" then
+      db.settings.minimapButton = true; EnsureMinimapButton()
+      Print("Minimap button shown (drag to move, right-click = Settings).")
+    else
+      Print("Usage: /ffarm minimap [show|hide|reset]")
+    end
   elseif cmd == "clear" then
     ClearMap()
   elseif cmd == "start" then
@@ -4755,6 +4887,13 @@ SlashCmdList["FOREVERFARM"] = function(input)
     Print("  /ffarm reps — reputation guide (mobs/quests/turn-ins per faction)")
     Print("  /ffarm macro <mob> / target / button / hud / clear / classdebug / pins [off|force|debug|size small|medium|large]")
     Print("  /ffarm start [name] / stop / status / prices [auto|auctionator|ahledger] / opts marker|mark|pet")
+    Print("  /ffarm minimap [show|hide|reset] — minimap button (drag to move)")
     Print("Data saves to SavedVariables on logout/reload.")
   end
+end
+
+if ForeverFarmCore then
+  ForeverFarmCore.handler = ForeverFarmSlashHandler
+else
+  SlashCmdList["FOREVERFARM"] = ForeverFarmSlashHandler
 end

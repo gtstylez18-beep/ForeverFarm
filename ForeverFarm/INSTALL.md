@@ -1,10 +1,23 @@
-# ForeverFarm v0.9.0 — Install & Test
+# ForeverFarm v0.9.1 — Install & Test
 
 Commands: `/ffarm` (or `/foreverfarm`).
 
 Free, visible code, official APIs only, no automation: every protected
 action needs your click. See the repository README for features, price
 sources (Auctionator/AHledger), and ToS-safe design notes.
+
+## v0.9.1 load fix (minimap button + /ffarm)
+- New `ForeverFarmCore.lua` loads first and registers `/ffarm` + the
+  minimap coin button before any data file, so they work even if a
+  later file errors. If the main module fails, `/ffarm` prints a
+  diagnostic instead of "unknown command".
+- Minimap button: drag around the minimap rim (position saved),
+  left-click panel, right-click Settings, Shift+right-click stop
+  session. `/ffarm minimap show|hide|reset`; Settings checkbox too.
+- If nothing loads at all: character-select AddOns list — enable
+  ForeverFarm and check "Load out of date AddOns", ensure the folder
+  is `Interface/AddOns/ForeverFarm/ForeverFarm.toc` (not nested),
+  then `/reload`. `/console scriptErrors 1` shows Lua errors.
 
 ## Panel tabs + dropdowns (v0.9.0)
 
@@ -37,7 +50,7 @@ Where every old control went:
 
 Dropdowns are a custom button+menu frame (no UIDropDownMenu), so
 they behave the same across Forever client builds. Retest: replace
-folder, `/reload` (chat says v0.9.0), click each tab, open each
+folder, `/reload` (chat says v0.9.1), click each tab, open each
 dropdown and pick an option, confirm the list re-ranks/filters and
 the panel reopens on your last tab.
 
@@ -330,7 +343,7 @@ last-draw result, and route frames/line segments shown.
    farms (different zone + type, e.g. dungeon / mob farm / gathering
    route) within ~15% of the top stacked g/hr so sessions don't get
    boring. **Shuffle** deals another trio.
-9. **Stop + save:** `/ffarm stop` (or HUD Stop / right-click minimap button)
+9. **Stop + save:** `/ffarm stop` (or HUD Stop / Shift+right-click minimap button)
    → summary in chat. Then `/reload` — this flushes SavedVariables to disk.
 10. **Scan check:** `/ffarm scan` → confirms character read. The saved file
    for later analysis is:
