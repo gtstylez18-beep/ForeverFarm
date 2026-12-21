@@ -1,10 +1,22 @@
-# ForeverFarm v0.9.1 — Install & Test
+# ForeverFarm v0.9.2 — Install & Test
 
 Commands: `/ffarm` (or `/foreverfarm`).
 
 Free, visible code, official APIs only, no automation: every protected
 action needs your click. See the repository README for features, price
 sources (Auctionator/AHledger), and ToS-safe design notes.
+
+## v0.9.2 unknown-event load fix
+- Real-client error `Attempt to register unknown event
+  "TRADE_SKILL_UPDATE"` killed the main module in v0.9.1. Every
+  `RegisterEvent` now goes through a pcall helper
+  (`SafeRegisterEvent`); old + modern event names are registered
+  side by side (`TRADE_SKILL_LIST_UPDATE` / `SKILL_LINES_CHANGED`
+  replace the legacy trade-skill events) and any name the client
+  doesn't know is skipped, never fatal.
+- Retest: replace folder, `/reload` (chat says v0.9.2), `/ffarm`
+  opens the panel, open a profession window and the bank/AH —
+  no Lua errors.
 
 ## v0.9.1 load fix (minimap button + /ffarm)
 - New `ForeverFarmCore.lua` loads first and registers `/ffarm` + the

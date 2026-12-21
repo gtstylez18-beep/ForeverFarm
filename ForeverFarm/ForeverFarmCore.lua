@@ -165,12 +165,20 @@ end
 -- Create now, and re-ensure after login / delayed, in case the
 -- minimap or a minimap addon was not ready at file load.
 pcall(Core.EnsureMinimap)
-local watcher = CreateFrame("Frame")
-watcher:RegisterEvent("PLAYER_LOGIN")
-watcher:SetScript("OnEvent", function()
+-- RegisterEvent throws on unknown events; never let that kill load.
+function Core.SafeRegisterEvent(frame, event)
+  if not frame or not event then return false end
+  return (pcall(frame.RegisterEvent, frame, event))
+end
+local watcherOk, watcher = pcall(CreateFrame, "Frame")
+if watcherOk and watcher then
+  Core.SafeRegisterEvent(watcher, "PLAYER_LOGIN")
+  Core.SafeRegisterEvent(watcher, "PLAYER_ENTERING_WORLD")
+  watcher:SetScript("OnEvent", function()
   pcall(Core.EnsureMinimap)
   if C_Timer and C_Timer.After then
     C_Timer.After(2, function() pcall(Core.EnsureMinimap) end)
     C_Timer.After(6, function() pcall(Core.EnsureMinimap) end)
   end
 end)
+end -- watcher exists

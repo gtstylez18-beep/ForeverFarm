@@ -1,4 +1,4 @@
--- ForeverFarm v0.9.1 — ranked farming
+-- ForeverFarm v0.9.2 — ranked farming
 -- companion addon for WoW Forever .
 -- Dashboard = brain (prices, rankings). This addon = hands + eyes:
 --   * character auto-read (class/professions/recipes/stats/gear/gold/bags/rep)
@@ -57,6 +57,20 @@ local function Safe(fn, ...)
   local ok, a, b, c, d, e, f, g, h = pcall(fn, ...)
   if ok then return a, b, c, d, e, f, g, h end
   return nil
+end
+
+-- RegisterEvent throws on unknown events and, at file scope, one
+-- bad name kills the whole module (v0.9.1: TRADE_SKILL_UPDATE on
+-- the modern Forever client). Every registration goes through
+-- pcall; skipped names are recorded for diagnostics, never fatal.
+ForeverFarmSkippedEvents = ForeverFarmSkippedEvents or {}
+local function SafeRegisterEvent(frame, event)
+  if not frame or not event then return false end
+  local ok = pcall(frame.RegisterEvent, frame, event)
+  if not ok then
+    ForeverFarmSkippedEvents[#ForeverFarmSkippedEvents + 1] = event
+  end
+  return ok
 end
 
 local function IsSecret(v)
@@ -1872,8 +1886,8 @@ end
 -- Watcher: while pins are armed and the map is open, reposition when
 -- the viewed map or canvas size changes (zone clicks, map-addon
 -- rescale/zoom). Cheap: 4 checks/sec, only while map is shown.
-local pinWatcher = CreateFrame("Frame")
-pinWatcher:SetScript("OnUpdate", function(self, elapsed)
+local pinWatcher = Safe(CreateFrame, "Frame")
+if pinWatcher then pinWatcher:SetScript("OnUpdate", function(self, elapsed)
   -- Navigation retries (fallback when C_Timer is unavailable): run
   -- even while the map is hidden, since opening it is the point.
   if navState and not navState.done and navState.nextRetry
@@ -1895,7 +1909,7 @@ pinWatcher:SetScript("OnUpdate", function(self, elapsed)
   local key = tostring(mapID) .. "|" .. math.floor(canvas:GetWidth() or 0) ..
               "x" .. math.floor(canvas:GetHeight() or 0)
   if key ~= pinLastKey then RefreshPins(false) end
-end)
+end) end -- pinWatcher exists
 
 ----------------------------------------------------------------------
 -- Session tracking + HUD
@@ -3917,7 +3931,7 @@ local function BuildSettingsRows(child)
   r, h = SettingsTextBlock(child, y, "Prices & data", priceLines)
   rows[#rows + 1] = r; y = y - h - 6
 
-  local version = "0.9.1"
+  local version = "0.9.2"
   if GetAddOnMetadata then
     version = Safe(GetAddOnMetadata, ADDON, "Version") or version
   end
@@ -4474,15 +4488,26 @@ end
 ----------------------------------------------------------------------
 -- Events
 ----------------------------------------------------------------------
-local frame = CreateFrame("Frame")
-for _, ev in ipairs({ "ADDON_LOADED", "PLAYER_LOGIN", "PLAYER_TARGET_CHANGED",
+local frame = Safe(CreateFrame, "Frame")
+-- Old + modern event names registered side by side via pcall:
+-- whichever the client knows will fire, unknown names are skipped.
+-- TRADE_SKILL_UPDATE/TRADE_SKILL_SHOW are legacy (unknown on the
+-- modern client); TRADE_SKILL_LIST_UPDATE / SKILL_LINES_CHANGED
+-- are their replacements. BANKFRAME_OPENED/AUCTION_HOUSE_CLOSED
+-- may be superseded by PLAYER_INTERACTION_MANAGER_FRAME_*.
+for _, ev in ipairs({ "ADDON_LOADED", "PLAYER_LOGIN",
+                      "PLAYER_ENTERING_WORLD", "PLAYER_TARGET_CHANGED",
                       "UNIT_COMBAT", "PARTY_KILL", "CHAT_MSG_LOOT",
                       "CHAT_MSG_MONEY",
-                      "PLAYER_REGEN_ENABLED", "PLAYER_LOGOUT", "TAXIMAP_OPENED",
+                      "PLAYER_REGEN_ENABLED", "PLAYER_LOGOUT",
+                      "TAXIMAP_OPENED",
                       "AUCTION_HOUSE_CLOSED", "BANKFRAME_OPENED",
                       "TRADE_SKILL_SHOW", "TRADE_SKILL_UPDATE",
+                      "TRADE_SKILL_LIST_UPDATE",
+                      "TRADE_SKILL_DATA_SOURCE_CHANGED",
+                      "SKILL_LINES_CHANGED",
                       "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" }) do
-  frame:RegisterEvent(ev)
+  SafeRegisterEvent(frame, ev)
 end
 
 local function OnEventHandler(_, event, ...)
@@ -4543,20 +4568,36 @@ local function OnEventHandler(_, event, ...)
       C_Timer.After(6, function() pcall(EnsureMinimapButton) end)
     end
     if WorldMapFrame and WorldMapFrame.HookScript then
-      WorldMapFrame:HookScript("OnShow", function() RefreshPins(false) end)
+      pcall(WorldMapFrame.HookScript, WorldMapFrame, "OnShow",
+            function() pcall(RefreshPins, false) end)
     end
-    if db.currentMob then ApplyMacro(db.currentMob) end
-    Print("v0.9.1 loaded. /ffarm for the panel (Farms/Quests/Reps/Profs/Settings), /ffarm help for commands.")
+    if db.currentMob then pcall(ApplyMacro, db.currentMob) end
+    Print("v0.9.2 loaded. /ffarm for the panel (Farms/Quests/Reps/Profs/Settings), /ffarm help for commands.")
 
   elseif event == "BANKFRAME_OPENED" then
-    ScanBank()
+    pcall(ScanBank)
     if panel and panel:IsShown() and filterKind == "profs" then
       RefreshPanel()
     end
 
-  elseif event == "TRADE_SKILL_SHOW" or event == "TRADE_SKILL_UPDATE" then
-    -- Capture known recipe names from the open profession window
-    -- (fallback when C_TradeSkillUI learned flags are unavailable).
+  elseif event == "TRADE_SKILL_SHOW" or event == "TRADE_SKILL_UPDATE"
+      or event == "TRADE_SKILL_LIST_UPDATE"
+      or event == "TRADE_SKILL_DATA_SOURCE_CHANGED"
+      or event == "SKILL_LINES_CHANGED" then
+    -- Capture known recipe names (modern C_TradeSkillUI first,
+    -- legacy profession-window APIs as fallback).
+    if C_TradeSkillUI and C_TradeSkillUI.GetAllRecipeIDs
+       and C_TradeSkillUI.GetRecipeInfo then
+      db.knownRecipeNames = db.knownRecipeNames or {}
+      for _, rid in ipairs(Safe(C_TradeSkillUI.GetAllRecipeIDs) or {}) do
+        local info = Safe(C_TradeSkillUI.GetRecipeInfo, rid)
+        if info and info.learned and info.name
+           and not IsSecret(info.name) then
+          db.knownRecipeNames[info.name] = true
+        end
+      end
+      knownCache = nil
+    end
     if GetNumTradeSkills and GetTradeSkillInfo then
       db.knownRecipeNames = db.knownRecipeNames or {}
       local n = Safe(GetNumTradeSkills) or 0
@@ -4570,7 +4611,7 @@ local function OnEventHandler(_, event, ...)
     end
 
   elseif event == "TAXIMAP_OPENED" then
-    RecordTaxiNodes()
+    pcall(RecordTaxiNodes)
 
   elseif event == "AUCTION_HOUSE_CLOSED"
       or event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" then
@@ -4671,13 +4712,13 @@ local function OnEventHandler(_, event, ...)
   end
 end
 
-frame:SetScript("OnEvent", function(_, event, ...)
+if frame then frame:SetScript("OnEvent", function(_, event, ...)
   local ok, err = pcall(OnEventHandler, _, event, ...)
   if not ok then
     Print("error on " .. tostring(event) .. ": " .. tostring(err)
           .. " — please screenshot this for a fix.")
   end
-end)
+end) end -- frame exists
 
 ----------------------------------------------------------------------
 -- Slash commands (v0.1 commands preserved)
