@@ -40,6 +40,14 @@ every protected action requires your own click or keypress.
 - **Map pins** — small Questie-style dots; preview any farm's zone from
   anywhere to decide where to fly. One-click **Clear map**.
 
+## Panel (v0.9.0)
+
+One window, five tabs: **Farms | Quests | Reps | Profs | Settings**.
+Filters are dropdown lists (farm type, session length, sorts,
+frequency, profession, price source with dataset ages); checkboxes
+are only on/off toggles. The panel remembers your last tab;
+`/ffarm farms|quests|reps|profs|settings` opens a specific tab.
+
 ## Prices: Auctionator / AHledger
 
 ForeverFarm does not scan the auction house itself and never touches the
@@ -51,8 +59,8 @@ network (addons can't). It reprices from data you already collect:
 3. Close the AH window — ForeverFarm detects it and reprices everything
    automatically. No `/reload` needed.
 
-The panel's Prices row (**Auto / Auctionator / AHledger + Refresh**) shows
-each dataset's age; **Auto** uses whichever addon scanned most recently.
+The Settings tab **Prices** dropdown (**Auto / Auctionator / AHledger**,
+plus **Refresh prices**) shows each dataset's age; **Auto** uses whichever addon scanned most recently.
 Before your first scan, bundled estimates are used and labeled as such.
 Farm values, routes, skinning, and HUD loot values all recompute from
 current prices, so the ranking re-sorts with the market.
@@ -68,7 +76,7 @@ current prices, so the ranking re-sorts with the market.
 - Prices from Auctionator/AHledger scan (Auto = most recent).
 
 ## Dungeon quest tracker (v0.6.0)
-**Quests** filter / `/ffarm quests`: all dungeons with uncompleted
+**Quests** tab / `/ffarm quests`: all dungeons with uncompleted
 quests for your faction/class, sorted by XP still available at your
 level (Forever scaling; gold shown at 60), expandable quest list
 with pickups and chain prerequisites, entrance pins + nav arrow.
@@ -134,7 +142,7 @@ respective owners; this is an unofficial fan-made addon, not affiliated
 with or endorsed by Blizzard Entertainment.
 
 ## Reputation guide (v0.8.0)
-**Reps** panel filter (or `/ffarm reps`): 24 factions with current
+**Reps** panel tab (or `/ffarm reps`): 24 factions with current
 standing/progress, sorted closest-to-next-standing (Darnassus pinned
 first — Nightsaber path). Expand a faction for rewards/unlocks,
 fastest path estimate, best mob farms (rep/kill, standing cap,
