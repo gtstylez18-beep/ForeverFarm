@@ -40,6 +40,12 @@ every protected action requires your own click or keypress.
 - **Map pins** — small Questie-style dots; preview any farm's zone from
   anywhere to decide where to fly. One-click **Clear map**.
 
+## Load fix (v0.9.1)
+`ForeverFarmCore.lua` loads first and registers `/ffarm` + the
+draggable minimap button before any data file, so entry points work
+even if a later file errors (with a chat diagnostic).
+`/ffarm minimap show|hide|reset`; right-click button = Settings.
+
 ## Panel (v0.9.0)
 
 One window, five tabs: **Farms | Quests | Reps | Profs | Settings**.
