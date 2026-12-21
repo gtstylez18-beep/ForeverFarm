@@ -1,4 +1,4 @@
--- ForeverFarm v1.0.0 — ranked farming
+-- ForeverFarm v1.1.0 — ranked farming
 -- companion addon for WoW Forever.
 -- Dashboard = brain (prices, rankings). This addon = hands + eyes:
 --   * character auto-read (class/professions/recipes/stats/gear/gold/bags/rep)
@@ -24,6 +24,7 @@ ForeverFarmTravel = ForeverFarmTravel or {}
 ForeverFarmProfessions = ForeverFarmProfessions or {}
 ForeverFarmDungeonQuests = ForeverFarmDungeonQuests or {}
 ForeverFarmReputations = ForeverFarmReputations or {}
+ForeverFarmQuestChains = ForeverFarmQuestChains or {}
 
 local db
 local session = nil
@@ -32,6 +33,7 @@ local targetButton, panel, hud, minimapBtn
 local EnsureMinimapButton  -- forward (Settings checkbox + slash use it)
 local pendingMacro = nil      -- mob name queued until out of combat
 local selectedFarm = nil
+local chainNav = nil  -- v1.1.0 active quest-chain navigation
 local expandedName = nil
 local filterKind = "all"
 local panelTab = "farms"  -- farms|quests|reps|profs|settings (v0.9.0 tabs)
@@ -1133,6 +1135,7 @@ local clearMapBtn = nil  -- small "Clear map" button on the world map
 local UpdateClearMapButton  -- forward
 
 local function ClearPins()
+  chainNav = nil  -- manual clear stops chain auto-advance
   if ClearNavTarget then ClearNavTarget() end
   navGen = navGen + 1
   navState = nil
@@ -1148,8 +1151,8 @@ end
 -- Clears mob pins, route line/markers and node dots and disarms the
 -- farm/route display. A running session is NOT touched.
 local function ClearMap()
-  if pinsFarm or navState then
-    ClearPins()
+  if pinsFarm or navState or chainNav then
+    ClearPins()  -- also stops quest-chain auto-advance
     Print("Map cleared - pins/route removed." ..
           (session and " Session still running." or ""))
   else
@@ -2876,6 +2879,73 @@ local function NewDetail(row, key)
     end
     self.y = self.y - h - 1
   end
+  -- v1.1.0 quest chain UI: prominent navigate button + chain
+  -- toggle on one row under a quest entry.
+  function d:QuestActions(navLabel, onNav, chainLabel, onChain)
+    local chainW = chainLabel and 196 or 0
+    local navW = self.inner - chainW - (chainLabel and 6 or 0)
+    local nav = GoldButton(self.row, navLabel, navW, 24)
+    nav:SetPoint("TOPLEFT", 10, self.y - 2)
+    if nav.SetFrameLevel and self.row.GetFrameLevel then
+      Safe(nav.SetFrameLevel, nav, (self.row:GetFrameLevel() or 1) + 20)
+    end
+    nav:SetScript("OnClick", onNav)
+    if chainLabel then
+      local btn = GoldButton(self.row, chainLabel, chainW, 24)
+      btn:SetPoint("TOPLEFT", 16 + navW, self.y - 2)
+      if btn.SetFrameLevel and self.row.GetFrameLevel then
+        Safe(btn.SetFrameLevel, btn, (self.row:GetFrameLevel() or 1) + 20)
+      end
+      btn:SetScript("OnClick", onChain)
+    end
+    self.y = self.y - 29
+  end
+  -- Table row with a small Pins button at the right edge.
+  function d:StepRow(left, right, onPins)
+    local rightWidth = 104
+    local pinW = onPins and 56 or 0
+    local leftWidth = math.max(160, self.inner - rightWidth - pinW - 24)
+    local h = math.max(20,
+      DetailEstHeight(left, leftWidth, 12) + 6,
+      DetailEstHeight(right, rightWidth, 12) + 6)
+    if self.zebra then
+      local band = CreateFrame("Frame", nil, self.row, "BackdropTemplate")
+      if band.EnableMouse then band:EnableMouse(false) end
+      band:SetSize(self.inner, h)
+      band:SetPoint("TOPLEFT", 10, self.y)
+      if band.SetBackdrop then
+        band:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background" })
+        band:SetBackdropColor(1, 0.9, 0.6, 0.045)
+      end
+    end
+    self.zebra = not self.zebra
+    FF.Hairline(self.row, 12, self.y - h, self.inner - 4, 0.10)
+    local lfs = self.row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    DetailFont(lfs, 12)
+    lfs:SetPoint("TOPLEFT", 16, self.y - 3)
+    lfs:SetWidth(leftWidth)
+    lfs:SetJustifyH("LEFT"); lfs:SetWordWrap(true)
+    lfs:SetText(left)
+    local rfs = self.row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    FF.StyleText(rfs, 13, FF.GOLD_RGB, true)
+    rfs:SetPoint("TOPRIGHT", -(16 + pinW), self.y - 3)
+    rfs:SetWidth(rightWidth)
+    rfs:SetJustifyH("RIGHT"); rfs:SetWordWrap(true)
+    rfs:SetText(right or "")
+    if lfs.GetStringHeight then
+      local sh = Safe(lfs.GetStringHeight, lfs)
+      if sh and sh + 7 > h then h = sh + 7 end
+    end
+    if onPins then
+      local btn = GoldButton(self.row, "Pins", 52, 20)
+      btn:SetPoint("TOPRIGHT", -12, self.y - 2)
+      if btn.SetFrameLevel and self.row.GetFrameLevel then
+        Safe(btn.SetFrameLevel, btn, (self.row:GetFrameLevel() or 1) + 20)
+      end
+      btn:SetScript("OnClick", onPins)
+    end
+    self.y = self.y - h - 1
+  end
   function d:ShowAll(total, shown, label, stateKey)
     if not total or total <= shown then return end
     stateKey = stateKey or self.key
@@ -3124,6 +3194,334 @@ local function QuestDone(id)
   return ok and r and true or false
 end
 
+----------------------------------------------------------------------
+-- v1.1.0 prerequisite chains + next-quest navigation.
+-- Data: ForeverFarmQuestChains (tools/gen-quest-chains.py):
+-- ordered prereqs for every dungeon/rep quest, kind 1 steps are
+-- alternatives (complete ONE per group; usually class/faction
+-- variants of the same step, filtered to this character below).
+-- Completed steps are skipped via IsQuestFlaggedCompleted.
+-- "Navigate to next quest" arms pins + nav arrow + travel plan to
+-- the FIRST uncompleted step's pickup (or the target quest when
+-- the chain is clear); turning that quest in auto-advances nav
+-- to the following step with a chat announcement.
+----------------------------------------------------------------------
+FF.CLASS_BITS = { WARRIOR = 1, PALADIN = 2, HUNTER = 4, ROGUE = 8,
+  PRIEST = 16, SHAMAN = 64, MAGE = 128, WARLOCK = 256, DRUID = 1024 }
+FF.RACE_IDS = { Human = 1, Orc = 2, Dwarf = 3, NightElf = 4,
+  Scourge = 5, Tauren = 6, Gnome = 7, Troll = 8, Goblin = 9,
+  BloodElf = 10, Draenei = 11 }
+
+FF.QuestInfo = function(id)
+  local data = ForeverFarmQuestChains
+  local t = data and data.quests and data.quests[id]
+  if not t then return nil end
+  return { id = id, name = t[1], questLevel = t[2], minLevel = t[3],
+           pickup = t[4], pickupZone = t[5], pickupX = t[6],
+           pickupY = t[7], turnin = t[8], turninZone = t[9],
+           turninX = t[10], turninY = t[11], gold60 = t[12],
+           xp = t[13], repString = t[14], classMask = t[15] or 0,
+           raceMask = t[16] or 0 }
+end
+
+FF.QuestRepFor = function(info, factionId)
+  if not info or not factionId or not info.repString
+     or info.repString == "" then return 0 end
+  for fid, val in info.repString:gmatch("(%d+):(%-?%d+)") do
+    if tonumber(fid) == factionId then return tonumber(val) or 0 end
+  end
+  return 0
+end
+
+-- Does this quest variant apply to the current character?
+FF.QuestVariantOk = function(info)
+  if info.classMask and info.classMask > 0 then
+    local bit = FF.CLASS_BITS[CharClass() or ""]
+    if bit and math.floor(info.classMask / bit) % 2 == 0 then
+      return false
+    end
+  end
+  if info.raceMask and info.raceMask > 0 then
+    local _, raceFile = Safe(UnitRace, "player")
+    local rid = raceFile and FF.RACE_IDS[raceFile]
+    if rid then
+      -- raceMask may carry faction bits above 2^32; test low bits
+      local low = info.raceMask % 4294967296
+      if low > 0 and math.floor(low / 2 ^ (rid - 1)) % 2 == 0 then
+        return false
+      end
+    end
+  end
+  return true
+end
+
+-- Ordered prereq steps for a target quest, filtered to this
+-- character, each with done/groupDone flags. Alternatives in the
+-- same group: completing ANY one satisfies the group.
+FF.ChainSteps = function(targetId)
+  local data = ForeverFarmQuestChains
+  local raw = data and data.chains and data.chains[targetId]
+  if not raw then return {} end
+  local steps, groupDone, groupSize, seenGroupName = {}, {}, {}, {}
+  for _, s in ipairs(raw) do
+    local info = FF.QuestInfo(s[1])
+    if info and FF.QuestVariantOk(info) then
+      local key = s[3] .. ":" .. info.name
+      if s[2] == 1 and seenGroupName[key] then
+        -- same-name variant in same group: keep first only
+      else
+        seenGroupName[key] = true
+        local done = QuestDone(s[1])
+        steps[#steps + 1] = { id = s[1], kind = s[2], group = s[3],
+                              info = info, done = done }
+        if s[2] == 1 then
+          groupSize[s[3]] = (groupSize[s[3]] or 0) + 1
+          if done then groupDone[s[3]] = true end
+        end
+      end
+    end
+  end
+  for _, st in ipairs(steps) do
+    st.groupSize = st.kind == 1 and (groupSize[st.group] or 1) or 1
+    st.groupDone = st.kind == 1 and groupDone[st.group] or st.done
+    st.remaining = not st.done and not st.groupDone
+  end
+  return steps
+end
+
+-- First uncompleted prereq step, or nil when the chain is clear.
+FF.NextQuestStep = function(targetId)
+  for _, st in ipairs(FF.ChainSteps(targetId)) do
+    if st.remaining then return st end
+  end
+  return nil
+end
+
+-- Arm pins + nav arrow + travel plan to a quest pickup.
+-- pickup: {name, zone, x, y} (x/y -1 or nil = no exact coords).
+FF.NavigateToPickup = function(questName, pickup, force)
+  pickup = pickup or {}
+  local coords = nil
+  if pickup.x and pickup.y and pickup.x > 0 and pickup.y > 0 then
+    coords = { { pickup.x, pickup.y } }
+  end
+  if not pickup.zone or pickup.zone == "" then
+    Print("Next quest: " .. questName ..
+          (pickup.name and pickup.name ~= ""
+           and (" - pickup: " .. pickup.name) or "") ..
+          " (no map coords bundled; nav will auto-advance on turn-in).")
+    return
+  end
+  ShowPins({ name = questName, zone = pickup.zone, kind = "open",
+             coords = coords }, force)
+end
+
+-- Navigate to the next quest in a chain: first uncompleted
+-- prereq, else the target quest itself. Remembers the chain so
+-- turn-in auto-advances (see FF.ChainNavAdvance).
+FF.ArmChainNav = function(targetId, targetName, targetPickup, force)
+  local step = FF.NextQuestStep(targetId)
+  local steps = FF.ChainSteps(targetId)
+  local remaining = 0
+  for _, st in ipairs(steps) do
+    if st.remaining then remaining = remaining + 1 end
+  end
+  if step then
+    Print(string.format(
+      "Navigate to next quest: %s (lvl %d) - %d step%s before %s. " ..
+      "Pickup: %s%s. Nav auto-advances on turn-in; /ffarm clear stops it.",
+      step.info.name, step.info.questLevel or 0, remaining,
+      remaining == 1 and "" or "s", targetName,
+      step.info.pickup ~= "" and step.info.pickup or "?",
+      step.info.pickupZone ~= ""
+        and (" · " .. step.info.pickupZone ..
+             (step.info.pickupX > 0
+              and (" " .. step.info.pickupX .. ", " .. step.info.pickupY)
+              or "")) or ""))
+    FF.NavigateToPickup(step.info.name,
+      { name = step.info.pickup, zone = step.info.pickupZone,
+        x = step.info.pickupX, y = step.info.pickupY }, force)
+    chainNav = { targetId = targetId, targetName = targetName,
+                 targetPickup = targetPickup, currentId = step.id }
+  else
+    Print("Prerequisite chain clear - navigate to: " .. targetName ..
+          ". Nav auto-advances on turn-in; /ffarm clear stops it.")
+    FF.NavigateToPickup(targetName, targetPickup, force)
+    chainNav = { targetId = targetId, targetName = targetName,
+                 targetPickup = targetPickup, currentId = targetId }
+  end
+end
+
+-- Auto-advance: called on QUEST_TURNED_IN / QUEST_LOG_UPDATE.
+-- If the quest we are navigating to is now complete, re-arm nav
+-- to the following step (pins forced, map does NOT pop open) and
+-- announce in chat. Chain finished -> announce + clear.
+FF.ChainNavAdvance = function(turnedId)
+  if not chainNav then return end
+  local nav = chainNav
+  if turnedId and turnedId ~= nav.currentId
+     and not QuestDone(nav.currentId) then
+    return
+  end
+  local function advance()
+    if chainNav ~= nav then return end  -- cleared/replaced meanwhile
+    if QuestDone(nav.targetId) then
+      chainNav = nil
+      ClearPins()
+      Print("Quest chain complete: " .. nav.targetName ..
+            " done. Navigation cleared.")
+      if panel and panel:IsShown() then RefreshPanel() end
+      return
+    end
+    local step = FF.NextQuestStep(nav.targetId)
+    local nextId = step and step.id or nav.targetId
+    if nextId == nav.currentId and not QuestDone(nav.currentId) then
+      return  -- completion flag not set yet; next event retries
+    end
+    Print("Quest complete - next: " ..
+          (step and step.info.name or nav.targetName) ..
+          (step and (" (toward " .. nav.targetName .. ")")
+           or " (chain clear)"))
+    FF.ArmChainNav(nav.targetId, nav.targetName, nav.targetPickup, true)
+    if panel and panel:IsShown() then RefreshPanel() end
+  end
+  -- IsQuestFlaggedCompleted can lag the turn-in event slightly.
+  if C_Timer and C_Timer.After then C_Timer.After(1, advance)
+  else advance() end
+end
+
+-- Render navigate button + prerequisite chain under a quest entry.
+-- q: quest table with id/name (+ pickup fields as target fallback).
+-- opts: { factionId, valueKind = "gold"|"rep", targetGold,
+--         targetRep, charLevel }
+FF.RenderQuestChain = function(det, q, opts)
+  opts = opts or {}
+  local steps = FF.ChainSteps(q.id)
+  local remaining, seenGroup = {}, {}
+  for _, st in ipairs(steps) do
+    if st.remaining and not seenGroup[st.group] then
+      seenGroup[st.group] = true
+      remaining[#remaining + 1] = st
+    end
+  end
+  local targetInfo = FF.QuestInfo(q.id)
+  local targetPickup = {
+    name = (targetInfo and targetInfo.pickup ~= "" and targetInfo.pickup)
+           or q.pickup,
+    zone = (targetInfo and targetInfo.pickupZone ~= ""
+            and targetInfo.pickupZone) or q.pickupZone,
+    x = (targetInfo and targetInfo.pickupX and targetInfo.pickupX > 0
+         and targetInfo.pickupX) or q.pickupX,
+    y = (targetInfo and targetInfo.pickupY and targetInfo.pickupY > 0
+         and targetInfo.pickupY) or q.pickupY,
+  }
+  local nextStep = remaining[1]
+  local navLabel = nextStep
+    and ("▶ Navigate to next quest: " .. nextStep.info.name)
+    or ("▶ Navigate to: " .. q.name)
+  local stateKey = "chain:" .. q.id
+  local open = showAllDetails[stateKey] and true or false
+  local chainLabel = nil
+  if #steps > 0 then
+    chainLabel = (open and "▾" or "▸") .. " Prerequisite chain ("
+      .. #remaining .. " step" .. (#remaining == 1 and "" or "s") .. ")"
+  end
+  det:QuestActions(navLabel, function()
+    FF.ArmChainNav(q.id, q.name, targetPickup, false)
+  end, chainLabel, function()
+    showAllDetails[stateKey] = not showAllDetails[stateKey]
+    RefreshPanel()
+  end)
+  if not open or #steps == 0 then return end
+  -- Chain totals: remaining steps (alt group counted once) + target.
+  local totalGold, totalRep = opts.targetGold or 0, opts.targetRep or 0
+  for _, st in ipairs(remaining) do
+    totalGold = totalGold + (st.info.gold60 or 0)
+    totalRep = totalRep + FF.QuestRepFor(st.info, opts.factionId)
+  end
+  local totalText = opts.valueKind == "rep"
+    and ("+" .. totalRep .. " rep · ~" .. Money(totalGold) .. " gold")
+    or ("~" .. Money(totalGold) .. " gold")
+  det:Note(GOLD .. "Prerequisite chain (" .. #remaining ..
+           " steps left · total " .. totalText .. " incl. target)|r")
+  local function stepValue(info)
+    if opts.valueKind == "rep" then
+      local rep = FF.QuestRepFor(info, opts.factionId)
+      if rep ~= 0 then return GOLD .. "+" .. rep .. " rep|r" end
+    end
+    return GOLD .. Money(info.gold60) .. "|r"
+  end
+  local function stepLeft(prefix, info, done, highlight)
+    local left = string.format("%s %s%s|r %s(lvl %d)|r", prefix,
+      done and MUTED or (highlight and GOLD or PARCH), info.name,
+      MUTED, info.questLevel or 0)
+    if info.pickup and info.pickup ~= "" then
+      left = left .. string.format("\n%sPickup: %s%s|r", MUTED,
+        info.pickup,
+        info.pickupZone ~= "" and (" · " .. info.pickupZone ..
+          (info.pickupX > 0
+           and (" " .. info.pickupX .. ", " .. info.pickupY) or ""))
+        or "")
+    end
+    if info.turnin and info.turnin ~= ""
+       and info.turnin ~= info.pickup then
+      left = left .. string.format("\n%sTurn-in: %s%s|r", MUTED,
+        info.turnin,
+        info.turninZone ~= "" and (" · " .. info.turninZone) or "")
+    end
+    return left
+  end
+  local num, altLetter, lastGroup = 0, 0, nil
+  for _, st in ipairs(steps) do
+    local isAlt = st.kind == 1 and st.groupSize > 1
+    local prefix
+    if isAlt then
+      if st.group ~= lastGroup then
+        num = num + 1
+        altLetter = 0
+        det:Note(MUTED .. num .. ". Complete ONE of:|r")
+      end
+      altLetter = altLetter + 1
+      prefix = GOLD .. "  " .. string.char(96 + altLetter) .. ".|r"
+    else
+      num = num + 1
+      prefix = GOLD .. num .. ".|r"
+    end
+    lastGroup = st.group
+    local mark = st.done and " |cff1eff00[done]|r"
+                 or (st.groupDone and " " .. MUTED .. "[skipped]|r" or "")
+    local info = st.info
+    det:StepRow(stepLeft(prefix, info, st.done or st.groupDone) .. mark,
+      stepValue(info),
+      (info.pickupX and info.pickupX > 0) and function()
+        FF.NavigateToPickup(info.name,
+          { name = info.pickup, zone = info.pickupZone,
+            x = info.pickupX, y = info.pickupY }, false)
+      end or nil)
+  end
+  -- Target quest last, highlighted.
+  num = num + 1
+  local tInfo = targetInfo or { name = q.name,
+    questLevel = q.questLevel, pickup = targetPickup.name or "",
+    pickupZone = targetPickup.zone or "",
+    pickupX = targetPickup.x or -1, pickupY = targetPickup.y or -1,
+    turnin = "", turninZone = "", gold60 = opts.targetGold or 0 }
+  det:StepRow(stepLeft(GOLD .. num .. ".|r", tInfo, false, true) ..
+    " " .. GOLD .. "(target quest)|r",
+    opts.valueKind == "rep"
+      and GOLD .. "+" .. (opts.targetRep or 0) .. " rep|r"
+      or GOLD .. Money(opts.targetGold or tInfo.gold60) .. "|r",
+    (targetPickup.x and targetPickup.x > 0) and function()
+      FF.NavigateToPickup(q.name, targetPickup, false)
+    end or nil)
+end
+
+-- Debug/testing handle (also handy in-game via /dump).
+ForeverFarmDebug = { chainSteps = FF.ChainSteps,
+                     nextQuestStep = FF.NextQuestStep,
+                     armChainNav = FF.ArmChainNav,
+                     renderQuestChain = FF.RenderQuestChain }
+
 local function QuestXPAt(q, charLevel)
   local diff = charLevel - (q.questLevel or 0)
   local pct = 1
@@ -3258,17 +3656,15 @@ local function BuildQuestRow(parent, rowData, rank, y)
             (q.pickupX and q.pickupX >= 0
              and (" " .. q.pickupX .. ", " .. q.pickupY) or "")) or "")
       end
-      if q.pre and not entry.done then
-        local missing = {}
-        for _, pid in ipairs(q.pre) do
-          if not QuestDone(pid) then missing[#missing + 1] = pid end
-        end
-        if #missing > 0 then
-          left = left .. string.format("\n%sChain: finish quest %s first|r",
-            MUTED, table.concat(missing, ", "))
-        end
-      end
       det:Table(left, GOLD .. value .. "|r", 110)
+      if not entry.done then
+        -- v1.1.0: full prerequisite chain + navigate-to-next-quest
+        -- (replaces the old "Chain: finish quest #### first" note).
+        FF.RenderQuestChain(det, q, {
+          valueKind = rowData.charLevel >= 60 and "gold" or "gold",
+          targetGold = q.gold60 or 0,
+          charLevel = rowData.charLevel })
+      end
     end
     det:ShowAll(#sortedQuests, limit, "quests")
     height = det:Finish(38)
@@ -4447,6 +4843,12 @@ local function BuildRepRow(parent, rowData, rank, y)
             q.pickup, q.pickupZone and (" · " .. q.pickupZone) or "")
         end
         d:Table(left, GOLD .. "+" .. (q.rep or 0) .. " rep|r", 100)
+        -- v1.1.0: prerequisite chain + navigate-to-next-quest.
+        FF.RenderQuestChain(d, q, {
+          valueKind = "rep", factionId = fac.id,
+          targetRep = q.rep or 0,
+          targetGold = (FF.QuestInfo(q.id) or {}).gold60 or 0,
+          charLevel = rowData.charLevel })
       end
       d:ShowAll(#sorted, limit, "quests")
     end
@@ -4655,7 +5057,7 @@ local function BuildSettingsRows(child)
   r, h = SettingsTextBlock(child, y, "Prices & data", priceLines)
   rows[#rows + 1] = r; y = y - h - 6
 
-  local version = "1.0.0"
+  local version = "1.1.0"
   if GetAddOnMetadata then
     version = Safe(GetAddOnMetadata, ADDON, "Version") or version
   end
@@ -5394,7 +5796,8 @@ for _, ev in ipairs({ "ADDON_LOADED", "PLAYER_LOGIN",
                       "TRADE_SKILL_LIST_UPDATE",
                       "TRADE_SKILL_DATA_SOURCE_CHANGED",
                       "SKILL_LINES_CHANGED",
-                      "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" }) do
+                      "PLAYER_INTERACTION_MANAGER_FRAME_HIDE",
+                      "QUEST_TURNED_IN", "QUEST_LOG_UPDATE" }) do
   SafeRegisterEvent(frame, ev)
 end
 
@@ -5469,7 +5872,7 @@ local function OnEventHandler(_, event, ...)
             function() pcall(RefreshPins, false) end)
     end
     if db.currentMob then pcall(ApplyMacro, db.currentMob) end
-    Print("v1.0.0 loaded. /ffarm for the panel (Farms/Quests/Reps/Profs/Settings), /ffarm help for commands.")
+    Print("v1.1.0 loaded. /ffarm for the panel (Farms/Quests/Reps/Profs/Settings), /ffarm help for commands.")
 
   elseif event == "BANKFRAME_OPENED" then
     pcall(ScanBank)
@@ -5518,6 +5921,22 @@ local function OnEventHandler(_, event, ...)
     Print("Character scanned: " .. (c.name or "?") .. " lvl " .. (c.level or "?") ..
           " " .. (c.class or "") .. ", " .. Money(c.goldCopper) ..
           ". Saved for dashboard import on logout/reload.")
+
+  elseif event == "QUEST_TURNED_IN" then
+    -- v1.1.0 chain navigation auto-advance.
+    local turnedId = ...
+    pcall(FF.ChainNavAdvance, turnedId)
+    if panel and panel:IsShown()
+       and (panelTab == "quests" or panelTab == "reps") then
+      RefreshPanel()
+    end
+
+  elseif event == "QUEST_LOG_UPDATE" then
+    -- Fallback if QUEST_TURNED_IN is unknown on this client:
+    -- advance only when the navigated quest now reads complete.
+    if chainNav and QuestDone(chainNav.currentId) then
+      pcall(FF.ChainNavAdvance, chainNav.currentId)
+    end
 
   elseif event == "PLAYER_REGEN_ENABLED" then
     if pendingMacro then
