@@ -40,6 +40,13 @@ every protected action requires your own click or keypress.
 - **Map pins** — small Questie-style dots; preview any farm's zone from
   anywhere to decide where to fly. One-click **Clear map**.
 
+## Trimmed Reps summary (v0.9.4)
+Expanded faction rows open with a short summary (standing, rep to
+Exalted, quest rep left; Darnassus adds runecloth stacks after
+quests + cloth turn-in NPC). Rewards/notes, quest-rep-by-zone,
+path variants, and mount/riding pricing removed; mob farms,
+quests, and turn-ins remain below.
+
 ## Readability + resizable window (v0.9.3)
 Expanded rows use section headers, bullets, and right-aligned table
 values instead of a wall of text; long quest/drop/material lists show
@@ -163,19 +170,14 @@ with or endorsed by Blizzard Entertainment.
 ## Reputation guide (v0.8.0)
 **Reps** panel tab (or `/ffarm reps`): 24 factions with current
 standing/progress, sorted closest-to-next-standing (Darnassus pinned
-first — Nightsaber path). Expand a faction for rewards/unlocks,
-fastest path estimate, best mob farms (rep/kill, standing cap,
-~rep/hr, optional Gold+Rep stack), quests left with +rep prominent
-(quest sort: Rep descending / Level / Zone — same setting sorts the
-dungeon quest tracker by XP/level), and repeatable turn-ins with
-cost per 100 rep at current AH prices. Farm pins / Hub pins + nav.
-Darnassus featured block: quest rep left by zone
-(Teldrassil/Darkshore/Ashenvale/Feralas...), cloth turn-ins
-(one-time wool/silk/mageweave/runecloth donations 60 = 150 rep;
-Additional Runecloth repeatable 20 = 50 rep), cheapest path
-(quests first vs all-runecloth) costed from current standing and
-from start of Honored/Revered, epic Nightsaber ~90g + epic riding
-~900g at Honored discount (~990g total).
+first). Expand a faction for a short summary (standing, rep to
+Exalted, quest rep left; Darnassus adds runecloth stacks after
+quests + cloth turn-in NPC), then best mob farms (rep/kill,
+standing cap, ~rep/hr, optional Gold+Rep stack), quests left with
++rep prominent (quest sort: Rep descending / Level / Zone — same
+setting sorts the dungeon quest tracker by XP/level), and
+repeatable turn-ins with cost per 100 rep at current AH prices.
+Farm pins / Hub pins + nav.
 Rep values are classic-db baseline (QuestieDB Forever quest/NPC
 data, GPL-3.0); Forever may retune. Standing reads via official
 faction APIs — open the reputation pane once if a faction shows
