@@ -132,3 +132,24 @@ remains under GPL-3.0 as noted above; price snapshots are credited to
 AHledger. World of Warcraft and WoW Forever are trademarks of their
 respective owners; this is an unofficial fan-made addon, not affiliated
 with or endorsed by Blizzard Entertainment.
+
+## Reputation guide (v0.8.0)
+**Reps** panel filter (or `/ffarm reps`): 24 factions with current
+standing/progress, sorted closest-to-next-standing (Darnassus pinned
+first — Nightsaber path). Expand a faction for rewards/unlocks,
+fastest path estimate, best mob farms (rep/kill, standing cap,
+~rep/hr, optional Gold+Rep stack), quests left with +rep prominent
+(quest sort: Rep descending / Level / Zone — same setting sorts the
+dungeon quest tracker by XP/level), and repeatable turn-ins with
+cost per 100 rep at current AH prices. Farm pins / Hub pins + nav.
+Darnassus featured block: quest rep left by zone
+(Teldrassil/Darkshore/Ashenvale/Feralas...), cloth turn-ins
+(one-time wool/silk/mageweave/runecloth donations 60 = 150 rep;
+Additional Runecloth repeatable 20 = 50 rep), cheapest path
+(quests first vs all-runecloth) costed from current standing and
+from start of Honored/Revered, epic Nightsaber ~90g + epic riding
+~900g at Honored discount (~990g total).
+Rep values are classic-db baseline (QuestieDB Forever quest/NPC
+data, GPL-3.0); Forever may retune. Standing reads via official
+faction APIs — open the reputation pane once if a faction shows
+"standing unknown".
