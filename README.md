@@ -1,5 +1,31 @@
 # ForeverFarm
 
+## v0.9.8 Get recipes: farm / quest / vendor / reputation sources
+- Profs > **Get recipes** (was Buy recipes) no longer depends on
+  AH schematic prices: unlearned recipes show how to acquire them
+  - **AH schematic** (active-scan price + payback crafts),
+  **Vendor** (NPC, zone, vendor price), **Reputation** (faction +
+  standing needed vs your current standing, met/not met),
+  **Quest** (quest + giver), **Drop farm** (mob, zone, drop %,
+  level), **Trainer** (NPC, zone, train cost).
+- **Source** dropdown filters All / AH schematic / Vendor /
+  Reputation / Quest / Drop farm / Trainer. Ranking inside a
+  source is still profit x frequency; recipes with unknown profit
+  (no AH scan yet) still list below priced ones instead of the
+  list coming up empty. Known recipes stay excluded (v0.9.7 sync).
+- Expanded rows have a **How to get it** section with a Pins
+  button per located source (vendor/mob/quest giver/trainer).
+- Source data: QuestieDB Forever + CMaNGOS classic-db
+  (item_template/npc_vendor/creature_loot/quest/npc_trainer).
+  Coverage: 1,019 of 2,263 catalog recipes have a bundled source
+  (trainer 359, drop 327, vendor 196, reputation 99, quest 73;
+  AH schematic item known for 747). Vendor prices and drop
+  chances are classic baseline - Forever may retune. Recipes with
+  no bundled source and no schematic item do not list.
+- Retest: replace folder, `/reload` (chat says v0.9.8),
+  `/ffarm profs get`, try Source = Reputation and Drop farm,
+  expand a row, click a Pins button.
+
 ## v0.9.7 Profs buy-recipes fix
 - Buy recipes now lists UNKNOWN recipes only. Known recipes sync
   when you open each profession window (Mining smelts included):
@@ -131,7 +157,7 @@ current prices, so the ranking re-sorts with the market.
 - **Craft with my mats:** known recipes craftable from bags + cached
   bank, recursive base materials (ore/stone -> bars/powder -> ammo),
   craft value vs selling mats raw, demand-cap and saturation warnings.
-- **Buy recipes:** unlearned recipes ranked by profit/craft scaled by
+- **Get recipes:** unlearned recipes ranked by profit/craft scaled by
   frequency (units listed in latest AHledger scan — supply proxy, not
   sales), frequency filter, schematic price + payback crafts.
 - Prices from Auctionator/AHledger scan (Auto = most recent).
