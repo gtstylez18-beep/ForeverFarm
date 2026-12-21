@@ -1,4 +1,4 @@
--- ForeverFarm v0.9.5 — ranked farming
+-- ForeverFarm v0.9.6 — ranked farming
 -- companion addon for WoW Forever .
 -- Dashboard = brain (prices, rankings). This addon = hands + eyes:
 --   * character auto-read (class/professions/recipes/stats/gear/gold/bags/rep)
@@ -3818,11 +3818,31 @@ local function BuildRepRow(parent, rowData, rank, y)
     d:Table(PARCH .. "Quest rep left|r",
       GOLD .. rowData.questRepLeft .. " rep|r " .. MUTED ..
       "(" .. #rowData.questsLeft .. " quests)|r", 170)
+    -- Darnassus runecloth estimate: stacks remaining after quest
+    -- rep, priced from the ACTIVE scan source only (Auctionator or
+    -- AHledger; bundled estimates deliberately do not count here).
+    local runeclothStacks, runeclothUnit
+    if fac.featured then
+      runeclothUnit = ForeverFarmPrices
+        and ForeverFarmPrices.ActivePriceByID
+        and ForeverFarmPrices.ActivePriceByID(14047) or nil
+      if rowData.toExalted then
+        runeclothStacks = math.ceil(
+          math.max(0, rowData.toExalted - rowData.questRepLeft) / 50)
+      end
+    end
     if fac.featured and rowData.toExalted and rowData.toExalted > 0 then
-      local stacks = math.ceil(
-        math.max(0, rowData.toExalted - rowData.questRepLeft) / 50)
-      d:Table(PARCH .. "Runecloth after quests|r",
-        GOLD .. stacks .. " stacks|r", 110)
+      local clothRight
+      if runeclothUnit then
+        clothRight = string.format(
+          "%s%d stacks|r %s(~%s at current price)|r",
+          GOLD, runeclothStacks, MUTED,
+          Money(runeclothUnit * 20 * runeclothStacks))
+      else
+        clothRight = GOLD .. runeclothStacks .. " stacks|r " ..
+          MUTED .. "(scan AH for cost)|r"
+      end
+      d:Table(PARCH .. "Runecloth after quests|r", clothRight, 300)
       d:Table(PARCH .. "Cloth turn-in|r",
         PARCH .. "Raedon Duskstriker|r " .. MUTED .. "· Darnassus|r", 220)
     end
@@ -3884,7 +3904,24 @@ local function BuildRepRow(parent, rowData, rank, y)
         end
         local cost = TurninCost(q)
         local right = GOLD .. "+" .. (q.rep or 0) .. " rep|r"
-        if cost and q.rep and q.rep > 0 then
+        if fac.featured and q.id == 7801 then
+          -- Additional Runecloth: per-stack price + total for the
+          -- stacks still needed after quests, same active-source
+          -- unit price as the Summary estimate above.
+          if runeclothUnit then
+            local perStack = runeclothUnit * 20
+            right = right .. string.format("\n%s%s/stack|r",
+              PARCH, Money(perStack))
+            if runeclothStacks then
+              right = right .. string.format(
+                "\n%s~%s total|r %s(%d stacks)|r",
+                GOLD, Money(perStack * runeclothStacks), MUTED,
+                runeclothStacks)
+            end
+          else
+            right = right .. "\n" .. MUTED .. "scan AH for cost|r"
+          end
+        elseif cost and q.rep and q.rep > 0 then
           right = right .. string.format("\n%s%s/turn-in|r\n%s%s/100 rep|r",
             PARCH, Money(cost), MUTED, Money(cost / q.rep * 100))
         elseif q.items and #q.items > 0 then
@@ -4056,7 +4093,7 @@ local function BuildSettingsRows(child)
   r, h = SettingsTextBlock(child, y, "Prices & data", priceLines)
   rows[#rows + 1] = r; y = y - h - 6
 
-  local version = "0.9.5"
+  local version = "0.9.6"
   if GetAddOnMetadata then
     version = Safe(GetAddOnMetadata, ADDON, "Version") or version
   end
@@ -4787,7 +4824,7 @@ local function OnEventHandler(_, event, ...)
             function() pcall(RefreshPins, false) end)
     end
     if db.currentMob then pcall(ApplyMacro, db.currentMob) end
-    Print("v0.9.5 loaded. /ffarm for the panel (Farms/Quests/Reps/Profs/Settings), /ffarm help for commands.")
+    Print("v0.9.6 loaded. /ffarm for the panel (Farms/Quests/Reps/Profs/Settings), /ffarm help for commands.")
 
   elseif event == "BANKFRAME_OPENED" then
     pcall(ScanBank)

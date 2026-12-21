@@ -1,4 +1,15 @@
-# ForeverFarm v0.9.5 — Install & Test
+# ForeverFarm v0.9.6 — Install & Test
+
+## v0.9.6 runecloth cost estimate
+- Reps > Darnassus Summary now prices the remaining runecloth:
+  "Runecloth after quests: N stacks (~X at current price)", using
+  the active price source (Auto = most recent Auctionator/AHledger
+  scan) at unit price x 20 x stacks. With no scan price it says
+  "scan AH for cost" instead of using bundled estimates.
+- The Additional Runecloth turn-in row shows the same estimate as
+  cost per stack plus the total for the stacks still needed.
+- Retest: replace folder, `/reload` (chat says v0.9.6), scan the AH
+  (or use an existing scan), expand Reps > Darnassus.
 
 ## v0.9.5 expanded-row collapse fix
 - Clicking an expanded row's header now collapses it on every tab

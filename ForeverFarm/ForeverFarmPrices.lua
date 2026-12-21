@@ -678,8 +678,11 @@ end
 -- Auctionator is queried on demand (its DB has no listed-qty data);
 -- AHledger prices/qty come from the parsed scan; bundled fallback
 -- covers farm items only.
-function P.PriceByID(id)
-  if not id then return nil end
+-- Active scan source only (no bundled-estimate fallback). Used
+-- where the UI promises a current-price estimate and should say
+-- "scan AH for cost" instead of silently using stale bundled data.
+function P.ActivePriceByID(id)
+  if not id or P.source == "bundled" then return nil end
   if currentByID[id] then return currentByID[id] end
   if P.source == "Auctionator" and P._aucGetter then
     P._aucCache = P._aucCache or {}
@@ -690,6 +693,13 @@ function P.PriceByID(id)
     end
     if P._aucCache[id] then return P._aucCache[id] end
   end
+  return nil
+end
+
+function P.PriceByID(id)
+  if not id then return nil end
+  local active = P.ActivePriceByID(id)
+  if active then return active end
   local name = wantedID[id]
   return name and bakedByName[name] or nil
 end
