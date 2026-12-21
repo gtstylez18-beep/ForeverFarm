@@ -1,4 +1,4 @@
--- ForeverFarm v0.9.3 — ranked farming
+-- ForeverFarm v0.9.4 — ranked farming
 -- companion addon for WoW Forever .
 -- Dashboard = brain (prices, rankings). This addon = hands + eyes:
 --   * character auto-read (class/professions/recipes/stats/gear/gold/bags/rep)
@@ -2898,7 +2898,7 @@ end
 
 ----------------------------------------------------------------------
 -- v0.6.0 dungeon quest tracker. ALL dungeons with uncompleted
--- quests listed by default (at 50+ Deadmines still shows
+-- quests listed by default (the tester: at 50+ Deadmines still shows
 -- if quests not done), sorted by XP still available at your level.
 -- XP scaling is Forever's observed table: full to questLevel+5,
 -- 80% at +6, 60% at +7, 50% floor at +8 or more. At level 60 XP
@@ -3588,8 +3588,8 @@ end
 ----------------------------------------------------------------------
 -- v0.8.0 reputation guide: which mobs to farm / quests to do /
 -- turn-ins to buy per faction, current standing, fastest path to
--- next standing. Darnassus featured (Nightsaber path: quests by
--- zone, cloth turn-ins, cost to Exalted, mount + riding totals).
+-- next standing. Darnassus featured (concise summary: quest rep
+-- left, runecloth stacks after quests, cloth turn-in NPC).
 -- Rep values are classic-db baseline; Forever may retune.
 ----------------------------------------------------------------------
 local STANDING_NAMES = { "Hated", "Hostile", "Unfriendly", "Neutral",
@@ -3796,75 +3796,36 @@ local function BuildRepRow(parent, rowData, rank, y)
   local height = 26
   if expanded then
     local d = NewDetail(row, "reps:" .. fac.name)
+    -- v0.9.4 trimmed summary: standing, rep to Exalted, quest rep
+    -- left; Darnassus adds runecloth-after-quests + turn-in NPC.
+    -- Rewards/notes/mount pricing removed; detail lives in the
+    -- Mob farms / Quests left / Repeatable turn-ins sections below.
     d:Section("Summary")
-    if fac.rewards and fac.rewards ~= "" then
-      d:Bullet(PARCH .. fac.rewards .. "|r")
-    end
-    if fac.note and fac.note ~= "" then
-      d:Bullet(MUTED .. fac.note .. "|r", 11)
-    end
-    if rowData.remaining and rowData.bestRepHr > 0 then
-      d:Table(PARCH .. "Fastest path|r",
-        GOLD .. string.format("~%.1f hr|r", rowData.remaining / rowData.bestRepHr), 110)
-      d:Bullet(MUTED .. "To " ..
-        (STANDING_NAMES[(rowData.sid or 4) + 1] or "next") ..
-        " farming " .. rowData.bestMob.name .. " (~" ..
-        rowData.bestRepHr .. " rep/hr est.)|r", 11)
+    if rowData.sid then
+      local right = GOLD .. standingText .. "|r"
+      if rowData.remaining then
+        right = right .. MUTED .. " · " .. rowData.remaining ..
+          " to " .. (STANDING_NAMES[rowData.sid + 1] or "next") .. "|r"
+      end
+      d:Table(PARCH .. "Standing|r", right, 220)
+    else
+      d:Table(PARCH .. "Standing|r",
+        MUTED .. "unknown (open rep pane)|r", 220)
     end
     if rowData.toExalted and rowData.toExalted > 0 then
-      local extra = ""
-      if rowData.bestRepHr > 0 then
-        extra = string.format(" (~%.1f hr at best farm rate)",
-                              rowData.toExalted / rowData.bestRepHr)
-      end
       d:Table(PARCH .. "Rep to Exalted|r",
-        GOLD .. rowData.toExalted .. "|r" .. MUTED .. extra .. "|r", 190)
+        GOLD .. rowData.toExalted .. "|r", 110)
     end
-    if fac.featured then
-      local runePrice = ForeverFarmPrices and ForeverFarmPrices.PriceByID
-                        and ForeverFarmPrices.PriceByID(14047)
-      local questRep = 0
-      for _, q in ipairs(rowData.questsLeft) do
-        if not q.cloth then questRep = questRep + (q.rep or 0) end
-      end
-      d:Section("Nightsaber path")
-      local byZone = {}
-      for _, q in ipairs(rowData.questsLeft) do
-        local z = q.zone or q.pickupZone or "?"
-        byZone[z] = (byZone[z] or 0) + (q.rep or 0)
-      end
-      local zones = {}
-      for z, r in pairs(byZone) do zones[#zones + 1] = { z, r } end
-      table.sort(zones, function(a, b) return a[2] > b[2] end)
-      d:Bullet(PARCH .. "Quest rep left by zone|r", 12)
-      local zlimit = DetailLimit(d.key .. ":zones", #zones, 8)
-      for i = 1, zlimit do
-        d:Table(PARCH .. zones[i][1] .. "|r",
-          GOLD .. zones[i][2] .. " rep|r", 110)
-      end
-      d:ShowAll(#zones, zlimit, "zones", d.key .. ":zones")
-      local function clothMath(label, repNeeded)
-        if not repNeeded or repNeeded <= 0 then return end
-        local afterQuests = math.max(0, repNeeded - questRep)
-        local stacksQ = math.ceil(afterQuests / 50)
-        local stacksAll = math.ceil(repNeeded / 50)
-        local costQ = runePrice and Money(stacksQ * 20 * runePrice) or "?"
-        local costAll = runePrice and Money(stacksAll * 20 * runePrice) or "?"
-        d:Bullet(PARCH .. label .. "|r", 12)
-        d:Table(MUTED .. "Quests first (" .. questRep ..
-            " rep), then runecloth|r",
-          GOLD .. stacksQ .. " stacks|r " .. MUTED .. "(" .. costQ .. ")|r", 170)
-        d:Table(MUTED .. "All runecloth|r",
-          PARCH .. stacksAll .. " stacks|r " .. MUTED .. "(" .. costAll .. ")|r", 170)
-      end
-      clothMath("From current standing", rowData.toExalted)
-      clothMath("From start of Honored (33000 to Exalted)",
-                rowData.sid and rowData.sid <= 6 and 33000 or nil)
-      clothMath("From start of Revered (21000 to Exalted)",
-                rowData.sid and rowData.sid <= 7 and 21000 or nil)
-      d:Note(MUTED .. "Cloth: one-time donations wool/silk/mageweave/runecloth 60 each = 150 rep; then Additional Runecloth repeatable 20 = 50 rep (Raedon Duskstriker, Darnassus).|r")
-      d:Table(PARCH .. "Epic Nightsaber + riding|r",
-        GOLD .. "~990g|r " .. MUTED .. "(mount ~90g if riding trained)|r", 210)
+    d:Table(PARCH .. "Quest rep left|r",
+      GOLD .. rowData.questRepLeft .. " rep|r " .. MUTED ..
+      "(" .. #rowData.questsLeft .. " quests)|r", 170)
+    if fac.featured and rowData.toExalted and rowData.toExalted > 0 then
+      local stacks = math.ceil(
+        math.max(0, rowData.toExalted - rowData.questRepLeft) / 50)
+      d:Table(PARCH .. "Runecloth after quests|r",
+        GOLD .. stacks .. " stacks|r", 110)
+      d:Table(PARCH .. "Cloth turn-in|r",
+        PARCH .. "Raedon Duskstriker|r " .. MUTED .. "· Darnassus|r", 220)
     end
     if fac.mobs and #fac.mobs > 0 then
       d:Section("Mob farms")
@@ -4096,7 +4057,7 @@ local function BuildSettingsRows(child)
   r, h = SettingsTextBlock(child, y, "Prices & data", priceLines)
   rows[#rows + 1] = r; y = y - h - 6
 
-  local version = "0.9.3"
+  local version = "0.9.4"
   if GetAddOnMetadata then
     version = Safe(GetAddOnMetadata, ADDON, "Version") or version
   end
@@ -4827,7 +4788,7 @@ local function OnEventHandler(_, event, ...)
             function() pcall(RefreshPins, false) end)
     end
     if db.currentMob then pcall(ApplyMacro, db.currentMob) end
-    Print("v0.9.3 loaded. /ffarm for the panel (Farms/Quests/Reps/Profs/Settings), /ffarm help for commands.")
+    Print("v0.9.4 loaded. /ffarm for the panel (Farms/Quests/Reps/Profs/Settings), /ffarm help for commands.")
 
   elseif event == "BANKFRAME_OPENED" then
     pcall(ScanBank)
