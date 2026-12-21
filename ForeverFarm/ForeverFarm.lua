@@ -1,5 +1,5 @@
--- ForeverFarm v0.9.7 — ranked farming
--- companion addon for WoW Forever .
+-- ForeverFarm v0.9.8 — ranked farming
+-- companion addon for WoW Forever.
 -- Dashboard = brain (prices, rankings). This addon = hands + eyes:
 --   * character auto-read (class/professions/recipes/stats/gear/gold/bags/rep)
 --   * ranked farm panel (expandable list) with Start Farm / Macro / Pins
@@ -3097,8 +3097,9 @@ end
 
 ----------------------------------------------------------------------
 -- v0.7.0 professions module.
---  Buy recipes: unlearned recipes for your professions ranked by
---    profit/craft (output after 5% AH cut - mat cost) x frequency.
+--  Get recipes: unlearned recipes for your professions ranked by
+--    profit/craft (output after 5% AH cut - mat cost) x frequency,
+--    with acquisition sources (AH/vendor/rep/quest/drop/trainer).
 --    Frequency = units listed in latest AHledger scan (supply
 --    proxy, NOT sales: high can mean popular or saturated).
 --  Craft with my mats: known recipes only, recursive base mats
@@ -3106,7 +3107,8 @@ end
 --    Shells), craft value vs selling the consumed mats raw.
 -- Prices from active source (Auctionator/AHledger Auto).
 ----------------------------------------------------------------------
-local profView = "craft"  -- "craft" | "buy"
+local profView = "craft"  -- "craft" | "buy" (Get recipes)
+local FactionStanding, STANDING_NAMES  -- defined with Reps below
 
 local function ProfData()
   return ForeverFarmProfessions
@@ -3115,6 +3117,109 @@ end
 local function ItemName(id)
   local d = ProfData()
   return (d and d.items and d.items[id]) or ("item " .. tostring(id))
+end
+
+
+----------------------------------------------------------------------
+-- v0.9.8 recipe acquisition sources (ForeverFarmRecipeSources):
+-- AH schematic / vendor / reputation vendor / quest / mob drop /
+-- trainer, so Get recipes is useful even when nothing is worth
+-- buying on the AH (or no scan prices exist yet).
+----------------------------------------------------------------------
+local SOURCE_FILTERS = {
+  { value = "all", label = "All sources" },
+  { value = "ah", label = "AH schematic" },
+  { value = "vendor", label = "Vendor" },
+  { value = "rep", label = "Reputation" },
+  { value = "quest", label = "Quest" },
+  { value = "drop", label = "Drop farm" },
+  { value = "trainer", label = "Trainer" },
+}
+
+local function RecipeSources(rec)
+  local out = {}
+  local data = ForeverFarmRecipeSources
+  local raw = data and data.byRecipe and data.byRecipe[rec.id]
+  if raw then
+    for _, t in ipairs(raw) do
+      out[#out + 1] = { kind = t[1], name = t[2], zone = t[3],
+                        x = t[4], y = t[5], e1 = t[6], e2 = t[7],
+                        side = t[8] }
+    end
+  end
+  return out
+end
+
+local function SourceKindSet(rec, sources)
+  local set = {}
+  if rec.schematic then set.ah = true end
+  for _, src in ipairs(sources) do set[src.kind] = true end
+  return set
+end
+
+local function RepSourceInfo(src)
+  -- Returns factionName, standingName, met (true/false/nil unknown)
+  local fid = math.floor((src.e2 or 0) / 10)
+  local need = (src.e2 or 0) % 10
+  local data = ForeverFarmRecipeSources
+  local fname = (data and data.factions and data.factions[fid])
+                or ("Faction " .. fid)
+  local sname = (STANDING_NAMES and STANDING_NAMES[need]) or "?"
+  local met = nil
+  if FactionStanding then
+    local sid = FactionStanding(fid, fname)
+    if sid then met = sid >= need end
+  end
+  return fname, sname, met, need
+end
+
+local function SourceLine(src)
+  local where = src.zone ~= "" and (" · " .. src.zone) or ""
+  local side = src.side == "H" and " (Horde)" or ""
+  if src.kind == "vendor" then
+    return "Vendor: " .. src.name .. where
+      .. (src.e1 > 0 and (" · " .. Money(src.e1)) or "") .. side
+  elseif src.kind == "rep" then
+    local fname, sname, met = RepSourceInfo(src)
+    return fname .. " " .. sname
+      .. (met == true and " (met)" or met == false and " (not met)" or "")
+      .. ": " .. src.name .. where
+      .. (src.e1 > 0 and (" · " .. Money(src.e1)) or "") .. side
+  elseif src.kind == "quest" then
+    return "Quest: " .. src.name .. where .. side
+  elseif src.kind == "drop" then
+    local chance = src.e1 > 0
+      and string.format("%.2f%%", src.e1 / 100) or "drop"
+    return "Farm: " .. src.name .. where .. " · " .. chance
+      .. (src.e2 > 0 and (" · lvl " .. src.e2) or "") .. side
+  elseif src.kind == "trainer" then
+    return "Trainer: " .. src.name .. where
+      .. (src.e1 > 0 and (" · " .. Money(src.e1)) or "") .. side
+  end
+  return src.name .. where
+end
+
+-- Best acquisition to headline a row: the filtered kind if one is
+-- selected, else met-rep/vendor/trainer/quest/drop/unmet-rep, else AH.
+local function HeadlineSource(rowData)
+  local filter = (db.settings and db.settings.profSource) or "all"
+  if filter ~= "all" and filter ~= "ah" then
+    for _, src in ipairs(rowData.sources) do
+      if src.kind == filter then return src end
+    end
+  end
+  local rank = { vendor = 2, trainer = 3, quest = 4, drop = 5 }
+  local best, bestRank = nil, 99
+  for _, src in ipairs(rowData.sources) do
+    local r = rank[src.kind] or 6
+    if src.kind == "rep" then
+      local _, _, met = RepSourceInfo(src)
+      r = met == false and 7 or 1
+    end
+    if src.side == "H" then r = r + 10 end
+    if r < bestRank then best, bestRank = src, r end
+  end
+  return best
 end
 
 local function VendorPrice(id)
@@ -3507,56 +3612,71 @@ local function Frequency(id)
 end
 
 local FREQ_STEPS = { 0, 10, 100, 1000 }
-local function BuyRecipeRows()
+local function GetRecipeRows()
   local rows, idx = {}, ProfIndex()
   if not idx then return rows end
   local profs, known = CharProfessions(), KnownRecipes()
   local freqMin = (db.settings and db.settings.profFreqMin) or 0
   local profFilter = db.settings and db.settings.profFilter or "All"
+  local sourceFilter = (db.settings and db.settings.profSource) or "all"
   for _, rec in ipairs(idx.recipes) do
     local skill = profs[rec.prof]
-    if skill and rec.skill <= skill
-       and not IsKnownRecipe(known, rec)
+    if skill and not IsKnownRecipe(known, rec)
        and (profFilter == "All" or profFilter == rec.prof) then
-      local profit, outVal, matCost, breakdown = CraftProfit(rec)
-      if profit and profit > 0 then
-        local freq = Frequency(rec.product)
-        if freqMin == 0 or (freq and freq >= freqMin) then
-          local searchOk = searchText == ""
-            or rec.name:lower():find(searchText, 1, true)
-            or ItemName(rec.product):lower():find(searchText, 1, true)
-          if searchOk then
-            -- Recipe price from the ACTIVE scan source only
-            -- (Auctionator/AHledger); no bundled/vendor guess.
-            local schematicPrice = rec.schematic
-              and ForeverFarmPrices
-              and ForeverFarmPrices.ActivePriceByID
-              and ForeverFarmPrices.ActivePriceByID(rec.schematic)
-              or nil
-            rows[#rows + 1] = {
-              rec = rec, profit = profit, outVal = outVal,
-              matCost = matCost, breakdown = breakdown, freq = freq,
-              -- score: profit scaled by log frequency so a 10k-listed
-              -- staple beats a 1-listed lottery at equal profit
-              score = profit * (freq and (math.log(1 + freq) / math.log(10)) or 0.5),
-              schematicPrice = schematicPrice,
-              payback = schematicPrice and profit > 0
-                and math.ceil(schematicPrice / profit) or nil,
-            }
+      local sources = RecipeSources(rec)
+      local kinds = SourceKindSet(rec, sources)
+      local sourceOk = sourceFilter == "all" or kinds[sourceFilter]
+      if sourceOk and (kinds.ah or #sources > 0) then
+        local profit, outVal, matCost, breakdown = CraftProfit(rec)
+        -- Profitable recipes rank first; recipes whose profit is
+        -- unknown (no scan prices yet) still show when they have a
+        -- real acquisition source, so the list is never empty just
+        -- because the AH has not been scanned. Known losers hide.
+        if not profit or profit > 0 then
+          local freq = Frequency(rec.product)
+          if freqMin == 0 or not freq or freq >= freqMin then
+            local searchOk = searchText == ""
+              or rec.name:lower():find(searchText, 1, true)
+              or ItemName(rec.product):lower():find(searchText, 1, true)
+            if searchOk then
+              -- Recipe price from the ACTIVE scan source only
+              -- (Auctionator/AHledger); no bundled/vendor guess.
+              local schematicPrice = rec.schematic
+                and ForeverFarmPrices
+                and ForeverFarmPrices.ActivePriceByID
+                and ForeverFarmPrices.ActivePriceByID(rec.schematic)
+                or nil
+              rows[#rows + 1] = {
+                rec = rec, profit = profit, outVal = outVal,
+                matCost = matCost, breakdown = breakdown, freq = freq,
+                sources = sources, kinds = kinds,
+                skillGap = rec.skill > skill and (rec.skill - skill) or nil,
+                -- score: profit scaled by log frequency so a 10k-listed
+                -- staple beats a 1-listed lottery at equal profit
+                score = profit
+                  and profit * (freq and (math.log(1 + freq) / math.log(10)) or 0.5)
+                  or -1,
+                schematicPrice = schematicPrice,
+                payback = schematicPrice and profit and profit > 0
+                  and math.ceil(schematicPrice / profit) or nil,
+              }
+            end
           end
         end
       end
     end
   end
-  -- Priced recipes first (you can act on them today);
-  -- unpriced / source-unknown ones rank below, by score.
+  -- Ranking within the selected source: profit x frequency first,
+  -- unknown-profit rows below by skill required (high first).
   table.sort(rows, function(a, b)
-    local ap, bp = a.schematicPrice ~= nil, b.schematicPrice ~= nil
+    local ap, bp = a.profit ~= nil, b.profit ~= nil
     if ap ~= bp then return ap end
-    return a.score > b.score
+    if a.score ~= b.score then return a.score > b.score end
+    return a.rec.skill > b.rec.skill
   end)
   return rows
 end
+local BuyRecipeRows = GetRecipeRows  -- legacy name
 
 -- Recursive consume: use inventory first, craft intermediates from
 -- KNOWN recipes when short. consumed[] records base items taken
@@ -3696,14 +3816,19 @@ local function BuildProfRow(parent, rowData, rank, y)
   if head.SetMaxLines then Safe(head.SetMaxLines, head, 1) end
   local sub
   if profView == "buy" then
-    sub = string.format("%s · skill %d · %s listed · %s",
+    local headline = HeadlineSource(rowData)
+    local acq = headline and SourceLine(headline)
+      or (rowData.schematicPrice
+        and ("AH schematic ~" .. Money(rowData.schematicPrice)
+             .. (rowData.payback
+                 and (", pays back in " .. rowData.payback .. " crafts")
+                 or ""))
+        or "AH schematic (scan AH for price)")
+    sub = string.format("%s · skill %d%s · %s listed · %s",
       rec.prof, rec.skill,
+      rowData.skillGap and (" (+" .. rowData.skillGap .. " to learn)") or "",
       rowData.freq and tostring(rowData.freq) or "?",
-      rowData.schematicPrice
-        and ("recipe ~" .. Money(rowData.schematicPrice)
-             .. ", pays back in " .. (rowData.payback or 0)
-             .. " crafts")
-        or "recipe price unknown (trainer/vendor/drop)")
+      acq)
   else
     sub = string.format("%s · %s x%d · %s listed",
       rowData.verdict, ItemName(rec.product),
@@ -3718,8 +3843,10 @@ local function BuildProfRow(parent, rowData, rank, y)
   val:SetJustifyH("RIGHT")
   val:SetWordWrap(false)
   if profView == "buy" then
-    val:SetText(GOLD .. "+" .. Money(rowData.profit) .. "|r"
-                .. MUTED .. "/craft|r")
+    val:SetText(rowData.profit
+      and (GOLD .. "+" .. Money(rowData.profit) .. "|r"
+           .. MUTED .. "/craft|r")
+      or (MUTED .. "profit ?|r"))
   else
     val:SetText((rowData.profit and rowData.profit > 0 and GOLD
                  or "|cffff8000")
@@ -3733,35 +3860,70 @@ local function BuildProfRow(parent, rowData, rank, y)
       d:Section("Summary")
       d:Table(PARCH .. "Makes|r",
         PARCH .. ItemName(rec.product) .. " x" .. rec.qty .. "|r", 190)
-      d:Table(PARCH .. "Sells after cut|r", GOLD .. Money(rowData.outVal) .. "|r")
-      d:Table(PARCH .. "Mat cost|r", PARCH .. Money(rowData.matCost) .. "|r")
-      d:Table(GOLD .. "Profit per craft|r", GOLD .. Money(rowData.profit) .. "|r")
+      if rowData.profit then
+        d:Table(PARCH .. "Sells after cut|r", GOLD .. Money(rowData.outVal) .. "|r")
+        d:Table(PARCH .. "Mat cost|r", PARCH .. Money(rowData.matCost) .. "|r")
+        d:Table(GOLD .. "Profit per craft|r", GOLD .. Money(rowData.profit) .. "|r")
+      else
+        d:Note(MUTED .. "Profit unknown - scan the AH (Auctionator/AHledger) to price mats and output.|r")
+      end
       d:Section("Materials")
-      local limit = DetailLimit(d.key, #rowData.breakdown, 10)
+      local limit = DetailLimit(d.key, #(rowData.breakdown or {}), 10)
       for i = 1, limit do
         local b = rowData.breakdown[i]
         d:Table(PARCH .. ItemName(b.id) .. " x" .. b.qty .. "|r",
           PARCH .. Money(b.unit) .. "|r " .. MUTED .. "each|r", 150)
       end
-      d:ShowAll(#rowData.breakdown, limit, "materials")
+      d:ShowAll(#(rowData.breakdown or {}), limit, "materials")
+      if not rowData.breakdown then
+        for _, rg in ipairs(rec.reagents) do
+          d:Table(PARCH .. ItemName(rg[1]) .. " x" .. rg[2] .. "|r",
+            MUTED .. "price ?|r", 150)
+        end
+      end
       d:Section("Frequency")
       d:Bullet(MUTED .. (rowData.freq and (rowData.freq ..
         " units listed in latest AHledger scan (supply proxy, not sales)")
         or "Unknown (no AHledger scan; Auctionator has no listed-qty data)") .. "|r")
-      d:Section("Learning it")
+      d:Section("How to get it")
       if rec.schematic then
-        d:Table(PARCH .. "Learn from|r", PARCH .. ItemName(rec.schematic) .. "|r", 190)
+        d:Table(PARCH .. "AH schematic|r",
+          PARCH .. ItemName(rec.schematic) .. "|r", 220)
         if rowData.schematicPrice then
           d:Table(PARCH .. "Recipe price (active scan)|r",
-            GOLD .. "~" .. Money(rowData.schematicPrice) .. "|r")
-          d:Table(PARCH .. "Pays back in|r",
-            GOLD .. (rowData.payback or 0) .. " crafts|r")
+            GOLD .. "~" .. Money(rowData.schematicPrice) .. "|r"
+            .. (rowData.payback
+                and (MUTED .. " · pays back in " .. rowData.payback
+                     .. " crafts|r") or ""))
         else
-          d:Note(MUTED .. "Recipe price unknown in active scan - source trainer/vendor/drop unknown; ranked below priced recipes.|r")
+          d:Note(MUTED .. "Schematic price unknown in active scan - scan the AH to price it.|r")
         end
-      else
-        d:Note(MUTED .. "Recipe price unknown - no schematic item in data (trainer/vendor/drop source unknown); ranked below priced recipes.|r")
       end
+      for _, src in ipairs(rowData.sources or {}) do
+        local line = SourceLine(src)
+        if src.kind == "rep" then
+          local fname, sname, met = RepSourceInfo(src)
+          line = line .. (met == false
+            and " - grind " .. fname .. " to " .. sname .. " first"
+            or "")
+        end
+        d:Bullet(PARCH .. line .. "|r")
+        if src.zone ~= "" and src.x and src.x > 0 then
+          local btn = GoldButton(row, "Pins: " .. src.name, 220, 20)
+          btn:SetPoint("TOPLEFT", 28, d.y - 2)
+          local pinName, pinZone, pinX, pinY =
+            src.name, src.zone, src.x, src.y
+          btn:SetScript("OnClick", function()
+            ShowPins({ name = pinName, zone = pinZone, kind = "open",
+                       coords = { { pinX, pinY } } })
+          end)
+          d.y = d.y - 25
+        end
+      end
+      if not rec.schematic and #(rowData.sources or {}) == 0 then
+        d:Note(MUTED .. "No acquisition source in bundled data (classic baseline; Forever may differ).|r")
+      end
+      d:Note(MUTED .. "Vendor prices / drop chances are classic-db baseline; Forever may retune.|r")
     else
       d:Section("Summary")
       d:Table((rowData.verdict == "Craft" and GOLD or PARCH) ..
@@ -3815,7 +3977,7 @@ end
 -- left, runecloth stacks after quests, cloth turn-in NPC).
 -- Rep values are classic-db baseline; Forever may retune.
 ----------------------------------------------------------------------
-local STANDING_NAMES = { "Hated", "Hostile", "Unfriendly", "Neutral",
+STANDING_NAMES = { "Hated", "Hostile", "Unfriendly", "Neutral",
                          "Friendly", "Honored", "Revered", "Exalted" }
 -- barMin/barMax per standingId (1=Hated .. 8=Exalted)
 local STANDING_RANGE = {
@@ -3823,7 +3985,7 @@ local STANDING_RANGE = {
   { 3000, 9000 }, { 9000, 21000 }, { 21000, 42000 }, { 42000, 43000 },
 }
 
-local function FactionStanding(factionId, factionName)
+FactionStanding = function(factionId, factionName)
   -- Returns standingId, barValue, barMin, barMax or nil.
   if C_Reputation and C_Reputation.GetFactionDataByID then
     local d = Safe(C_Reputation.GetFactionDataByID, factionId)
@@ -4310,7 +4472,7 @@ local function BuildSettingsRows(child)
   r, h = SettingsTextBlock(child, y, "Prices & data", priceLines)
   rows[#rows + 1] = r; y = y - h - 6
 
-  local version = "0.9.7"
+  local version = "0.9.8"
   if GetAddOnMetadata then
     version = Safe(GetAddOnMetadata, ADDON, "Version") or version
   end
@@ -4403,7 +4565,7 @@ RefreshPanel = function()
       bt:SetJustifyH("LEFT")
       bt:SetText(GOLD .. "Known recipes not synced|r" .. PARCH ..
         " - open each profession window once (incl. Mining) so " ..
-        "known recipes are excluded from Buy recipes.|r")
+        "known recipes are excluded from Get recipes.|r")
       panel.rows[#panel.rows + 1] = banner
       y = y - 40
     end
@@ -4444,7 +4606,7 @@ RefreshPanel = function()
     and "Settings · character, prices, help"
     or panelTab == "profs"
     and (#farms .. (profView == "buy"
-      and " unlearned recipes worth buying · profit x frequency (listed qty proxy)"
+      and " unlearned recipes to get · AH/vendor/rep/quest/drop/trainer · profit x frequency"
       or " known recipes craftable from your mats · craft vs sell raw"))
     or panelTab == "reps"
     and (#farms .. " factions · Darnassus featured (Nightsaber)")
@@ -4651,12 +4813,12 @@ local function CreatePanel()
   Dropdown(profsCtl, 0, 0, 200,
     function()
       return "List: " ..
-        (profView == "buy" and "Buy recipes" or "Craft with my mats")
+        (profView == "buy" and "Get recipes" or "Craft with my mats")
     end,
     function()
       return {
         { value = "craft", label = "Craft with my mats" },
-        { value = "buy", label = "Buy recipes" },
+        { value = "buy", label = "Get recipes" },
       }
     end,
     function(v) profView = v; RefreshPanel() end)
@@ -4689,7 +4851,20 @@ local function CreatePanel()
       return opts
     end,
     function(v) db.settings.profFilter = v; RefreshPanel() end)
-  Hint(profsCtl, "Known recipes only for crafting; frequency = listed qty")
+  Dropdown(profsCtl, 0, -30, 190,
+    function()
+      local v = (db.settings and db.settings.profSource) or "all"
+      for _, o in ipairs(SOURCE_FILTERS) do
+        if o.value == v then return "Source: " .. o.label end
+      end
+      return "Source: All sources"
+    end,
+    function() return SOURCE_FILTERS end,
+    function(v) db.settings.profSource = v; RefreshPanel() end)
+  local profHint = profsCtl:CreateFontString(nil, "OVERLAY",
+                                             "GameFontHighlightSmall")
+  profHint:SetPoint("TOPLEFT", 196, -36)
+  profHint:SetText(MUTED .. "Get recipes: unknown only, by source; frequency = listed qty|r")
 
   -- Settings tab controls (price source + pin size; the rest of
   -- Settings scrolls below)
@@ -5010,7 +5185,15 @@ end
 local function OnEventHandler(_, event, ...)
   if event == "ADDON_LOADED" then
     if (...) ~= ADDON then return end
-        db = ForeverFarmDB
+    -- v0.4.1 rename migration: adopt settings/sessions from the old
+    -- ForeverFarm SavedVariables (declared in the .toc so it still loads
+    -- after the old folder is deleted) the first time ForeverFarmDB is empty.
+    if (not ForeverFarmDB or not next(ForeverFarmDB)) and type(ForeverFarm) == "table"
+       and next(ForeverFarm) then
+      ForeverFarmDB = ForeverFarm
+      Print("Settings migrated from the old ForeverFarm addon.")
+    end
+    db = ForeverFarmDB
     db.sessions = db.sessions or {}
     db.mobNames = db.mobNames or {}
     db.settings = db.settings or {}
@@ -5022,7 +5205,7 @@ local function OnEventHandler(_, event, ...)
                        sessionMinutes = 60, priceSource = "auto",
                        useTomTom = false, navLock = false,
                        navScale = 1, questMyLevel = false,
-                       questHideDone = true, profFreqMin = 0, profFilter = "All",
+                       questHideDone = true, profFreqMin = 0, profFilter = "All", profSource = "all",
                        repSort = "closest", repQuestSort = "rep", repGold = true,
                        panelTab = "farms", farmKind = "all",
                        minimapButton = true, minimapAngle = 215,
@@ -5070,7 +5253,7 @@ local function OnEventHandler(_, event, ...)
             function() pcall(RefreshPins, false) end)
     end
     if db.currentMob then pcall(ApplyMacro, db.currentMob) end
-    Print("v0.9.7 loaded. /ffarm for the panel (Farms/Quests/Reps/Profs/Settings), /ffarm help for commands.")
+    Print("v0.9.8 loaded. /ffarm for the panel (Farms/Quests/Reps/Profs/Settings), /ffarm help for commands.")
 
   elseif event == "BANKFRAME_OPENED" then
     pcall(ScanBank)
@@ -5118,7 +5301,7 @@ local function OnEventHandler(_, event, ...)
     local c = ScanCharacter()
     Print("Character scanned: " .. (c.name or "?") .. " lvl " .. (c.level or "?") ..
           " " .. (c.class or "") .. ", " .. Money(c.goldCopper) ..
-          ". Saved on logout/reload.")
+          ". Saved for dashboard import on logout/reload.")
 
   elseif event == "PLAYER_REGEN_ENABLED" then
     if pendingMacro then
@@ -5214,7 +5397,8 @@ local function ForeverFarmSlashHandler(input)
   local cmd, rest = (input or ""):match("^(%S*)%s*(.-)$")
   cmd = (cmd or ""):lower()
   if cmd == "profs" or cmd == "professions" then
-    if rest:lower():match("^buy") then profView = "buy"
+    if rest:lower():match("^buy") or rest:lower():match("^get")
+       then profView = "buy"
     elseif rest:lower():match("^craft") then profView = "craft" end
     if not panel then panel = CreatePanel() end
     panel:Show(); SetPanelTab("profs"); RefreshPanel()
@@ -5433,13 +5617,13 @@ local function ForeverFarmSlashHandler(input)
     Print("  /ffarm — panel, last tab (Farms/Quests/Reps/Profs/Settings)")
     Print("  /ffarm farms|quests|reps|profs|settings — open that tab")
     Print("  /ffarm scan — re-read character info")
-    Print("  /ffarm profs [buy|craft] — recipes worth buying / craft vs sell raw")
+    Print("  /ffarm profs [get|craft] — recipes to get (AH/vendor/rep/quest/drop/trainer) / craft vs sell raw")
     Print("  /ffarm reps — reputation guide (mobs/quests/turn-ins per faction)")
     Print("  /ffarm macro <mob> / target / button / hud / clear / classdebug / pins [off|force|debug|size small|medium|large]")
     Print("  /ffarm start [name] / stop / status / prices [auto|auctionator|ahledger] / opts marker|mark|pet")
     Print("  /ffarm minimap [show|hide|reset] — minimap button (drag to move)")
     Print("  /ffarm size [reset|700x650] — resizable panel (drag bottom-right corner)")
-    Print("Data saves to SavedVariables on logout/reload.")
+    Print("Data saves to SavedVariables on logout/reload for dashboard import.")
   end
 end
 

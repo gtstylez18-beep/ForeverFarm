@@ -1,4 +1,30 @@
-# ForeverFarm v0.9.7 — Install & Test
+# ForeverFarm v0.9.8 — Install & Test
+
+## v0.9.8 Get recipes: farm / quest / vendor / reputation sources
+- Profs > **Get recipes** (was Buy recipes) no longer depends on
+  AH schematic prices: unlearned recipes show how to acquire them
+  - **AH schematic** (active-scan price + payback crafts),
+  **Vendor** (NPC, zone, vendor price), **Reputation** (faction +
+  standing needed vs your current standing, met/not met),
+  **Quest** (quest + giver), **Drop farm** (mob, zone, drop %,
+  level), **Trainer** (NPC, zone, train cost).
+- **Source** dropdown filters All / AH schematic / Vendor /
+  Reputation / Quest / Drop farm / Trainer. Ranking inside a
+  source is still profit x frequency; recipes with unknown profit
+  (no AH scan yet) still list below priced ones instead of the
+  list coming up empty. Known recipes stay excluded (v0.9.7 sync).
+- Expanded rows have a **How to get it** section with a Pins
+  button per located source (vendor/mob/quest giver/trainer).
+- Source data: QuestieDB Forever + CMaNGOS classic-db
+  (item_template/npc_vendor/creature_loot/quest/npc_trainer).
+  Coverage: 1,019 of 2,263 catalog recipes have a bundled source
+  (trainer 359, drop 327, vendor 196, reputation 99, quest 73;
+  AH schematic item known for 747). Vendor prices and drop
+  chances are classic baseline - Forever may retune. Recipes with
+  no bundled source and no schematic item do not list.
+- Retest: replace folder, `/reload` (chat says v0.9.8),
+  `/ffarm profs get`, try Source = Reputation and Drop farm,
+  expand a row, click a Pins button.
 
 ## v0.9.7 Profs buy-recipes fix
 - Buy recipes now lists UNKNOWN recipes only. Known recipes sync
@@ -145,14 +171,16 @@ Panel **Profs** filter (or `/ffarm profs [buy|craft]`), two lists:
   recommended cap (~10% of listed supply), mat breakdown from your
   inventory, craft value vs selling consumed mats raw, verdict
   Craft / Sell raw / Hold. Saturated markets are flagged.
-- **Buy recipes**: unlearned recipes for your professions at your
-  skill, ranked by profit/craft (output after 5% AH cut - mat cost)
-  scaled by frequency. **Freq** filter: Any / 10+ / 100+ / 1000+
+- **Get recipes**: unlearned recipes for your professions, ranked
+  by profit/craft (output after 5% AH cut - mat cost) scaled by
+  frequency, with acquisition sources (AH schematic / vendor /
+  reputation / quest / drop farm / trainer) and a Source filter. **Freq** filter: Any / 10+ / 100+ / 1000+
   listed. Frequency = units listed in the latest AHledger scan —
   a supply proxy, not sales (high can mean popular or saturated;
   Auctionator has no listed-qty data). Schematic AH price and
-  payback crafts shown when the schematic item is in the data
-  (272 recipes); vendor/drop sources are not in the data.
+  payback crafts shown when the schematic item is priced in the
+  active scan; vendor/rep/quest/drop/trainer sources are bundled
+  (see v0.9.8 above).
 - **Prof** filter cycles All / your professions. Prices from the
   active source (Auto = newest Auctionator/AHledger scan). Open
   your profession window once if known recipes look wrong.
