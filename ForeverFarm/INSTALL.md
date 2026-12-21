@@ -1,4 +1,21 @@
-# ForeverFarm v0.9.6 — Install & Test
+# ForeverFarm v0.9.7 — Install & Test
+
+## v0.9.7 Profs buy-recipes fix
+- Buy recipes now lists UNKNOWN recipes only. Known recipes sync
+  when you open each profession window (Mining smelts included):
+  recipe IDs, names, and product item IDs are captured per
+  profession into SavedVariables and matched by ID, product, and
+  normalized name, so a known smelt is never recommended again.
+- If no profession has synced yet, Profs shows a banner: open
+  each profession window once to sync known recipes.
+- Ranking uses the active Auctionator/AHledger scan (product sell
+  price x frequency/listed qty). Every row shows the recipe
+  price from the active scan plus payback crafts; recipes with
+  no priced schematic are labeled "recipe price unknown
+  (trainer/vendor/drop)" and rank below priced ones.
+- Retest: replace folder, `/reload` (chat says v0.9.7), open
+  Mining + Engineering windows once, then Profs > Buy recipes -
+  Smelt Thorium should be gone.
 
 ## v0.9.6 runecloth cost estimate
 - Reps > Darnassus Summary now prices the remaining runecloth:

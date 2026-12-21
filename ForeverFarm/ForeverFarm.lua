@@ -1,4 +1,4 @@
--- ForeverFarm v0.9.6 — ranked farming
+-- ForeverFarm v0.9.7 — ranked farming
 -- companion addon for WoW Forever .
 -- Dashboard = brain (prices, rankings). This addon = hands + eyes:
 --   * character auto-read (class/professions/recipes/stats/gear/gold/bags/rep)
@@ -2628,7 +2628,7 @@ local function NewDetail(row, key)
     band:SetSize(self.inner, 24)
     band:SetPoint("TOPLEFT", 10, self.y)
     if band.SetBackdrop then
-      band:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background" })
+      band:SetBackdrop({ bgFile = "Interface\Tooltips\UI-Tooltip-Background" })
       band:SetBackdropColor(0.23, 0.17, 0.06, 0.95)
     end
     local fs = band:CreateFontString(nil, "OVERLAY", "GameFontNormal")
@@ -2673,7 +2673,7 @@ local function NewDetail(row, key)
       band:SetSize(self.inner, h)
       band:SetPoint("TOPLEFT", 10, self.y)
       if band.SetBackdrop then
-        band:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background" })
+        band:SetBackdrop({ bgFile = "Interface\Tooltips\UI-Tooltip-Background" })
         band:SetBackdropColor(1, 1, 1, 0.055)
       end
     end
@@ -2731,8 +2731,8 @@ local function BuildRow(parent, farm, rank, y)
   row:SetSize(PanelContentWidth(), expanded and 0 or 26)  -- height set below when expanded
   row:SetPoint("TOPLEFT", 0, y)
   if row.SetBackdrop then
-    row:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-                      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+    row:SetBackdrop({ bgFile = "Interface\Tooltips\UI-Tooltip-Background",
+                      edgeFile = "Interface\Tooltips\UI-Tooltip-Border",
                       edgeSize = 10, insets = { left = 3, right = 3, top = 3, bottom = 3 } })
     if expanded then row:SetBackdropColor(0.16, 0.12, 0.05, 0.95)
     else row:SetBackdropColor(0.05, 0.04, 0.03, 0.85) end
@@ -3002,8 +3002,8 @@ local function BuildQuestRow(parent, rowData, rank, y)
   row:SetSize(PanelContentWidth(), 26)
   row:SetPoint("TOPLEFT", 0, y)
   if row.SetBackdrop then
-    row:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-                      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+    row:SetBackdrop({ bgFile = "Interface\Tooltips\UI-Tooltip-Background",
+                      edgeFile = "Interface\Tooltips\UI-Tooltip-Border",
                       edgeSize = 10, insets = { left = 3, right = 3, top = 3, bottom = 3 } })
     if expanded then row:SetBackdropColor(0.16, 0.12, 0.05, 0.95)
     else row:SetBackdropColor(0.05, 0.04, 0.03, 0.85) end
@@ -3166,36 +3166,237 @@ local function CharProfessions()
   return out
 end
 
+-- v0.9.7 known-recipe sync. Bug fixed: the old code trusted the
+-- live C_TradeSkillUI.GetRecipeInfo sweep and, if ANY recipe
+-- answered, ignored persisted known names -- so a known Mining
+-- smelt (whose recipeID the sweep did not report learned) was
+-- recommended for buying. Now every source is UNIONED, matching
+-- is by recipe ID, product item ID, and normalized name (so
+-- "Smelt Thorium" / "Thorium Bar" style variants still match),
+-- and a positive spellbook check (IsPlayerSpell) also excludes.
 local knownCache, knownCacheAt = nil, 0
-local function KnownRecipes()
-  -- set of recipeID and recipe name known. Live C_TradeSkillUI
-  -- per-recipe check is authoritative; scan names are fallback.
-  local now = (time and time()) or 0
-  if knownCache and now - knownCacheAt < 30 then return knownCache end
-  local known, anyLive = {}, false
-  local d = ProfData()
-  if d and C_TradeSkillUI and C_TradeSkillUI.GetRecipeInfo then
-    for _, r in ipairs(d.recipes) do
-      local info = Safe(C_TradeSkillUI.GetRecipeInfo, r[1])
-      if type(info) == "table" and info.learned ~= nil then
-        anyLive = true
-        if info.learned then known[r[1]] = true; known[r[7]] = true end
+
+local function NormalizeRecipeName(name)
+  if type(name) ~= "string" or IsSecret(name) then return nil end
+  local n = name:lower():gsub("[^%a%d]", "")
+  if n == "" then return nil end
+  return n
+end
+
+-- Name variants: full name plus the name with a leading craft
+-- verb stripped ("smeltthorium" -> "thorium"), so a captured
+-- product-style name can match a verb-style recipe name and
+-- vice versa. Product-name matching below covers the rest.
+local function AddKnownName(set, name)
+  local n = NormalizeRecipeName(name)
+  if not n then return end
+  set["name:" .. n] = true
+  for _, verb in ipairs({ "smelt", "create", "transmute" }) do
+    if n:sub(1, #verb) == verb and #n > #verb then
+      set["name:" .. n:sub(#verb + 1)] = true
+    end
+  end
+end
+
+local function KnownStore()
+  -- Persisted per-profession known set in SavedVariables:
+  -- db.knownRecipes = { ids={}, names={}, products={},
+  --   byProfession={ [prof]={ids,names,products,syncedAt,count} } }
+  if not db then return nil end
+  db.knownRecipes = db.knownRecipes or {}
+  local k = db.knownRecipes
+  k.ids = k.ids or {}; k.names = k.names or {}
+  k.products = k.products or {}; k.byProfession = k.byProfession or {}
+  return k
+end
+
+local function CurrentProfessionName()
+  if C_TradeSkillUI and C_TradeSkillUI.GetBaseProfessionInfo then
+    local info = Safe(C_TradeSkillUI.GetBaseProfessionInfo)
+    if type(info) == "table" then
+      local nm = info.professionName or info.parentProfessionName
+      if nm and not IsSecret(nm) then return nm end
+    end
+  end
+  if GetTradeSkillLine then
+    local nm = Safe(GetTradeSkillLine)
+    if nm and not IsSecret(nm) then return nm end
+  end
+  if C_TradeSkillUI and C_TradeSkillUI.GetTradeSkillLine then
+    local nm = Safe(C_TradeSkillUI.GetTradeSkillLine)
+    if nm and not IsSecret(nm) then return nm end
+  end
+  return nil
+end
+
+local function LinkItemID(link)
+  if type(link) ~= "string" or IsSecret(link) then return nil end
+  return tonumber(link:match("|Hitem:(%d+)") or "")
+end
+
+-- Capture known recipes from the open profession window (modern
+-- C_TradeSkillUI first, legacy trade-skill APIs second). Called
+-- on TRADE_SKILL_* / SKILL_LINES_CHANGED events. Mining smelts
+-- come through the same window, so they sync like any recipe.
+local function CaptureKnownRecipes()
+  local store = KnownStore()
+  if not store then return 0 end
+  local profName = CurrentProfessionName()
+  local bucket = nil
+  if profName then
+    store.byProfession[profName] = store.byProfession[profName] or
+      { ids = {}, names = {}, products = {} }
+    bucket = store.byProfession[profName]
+    bucket.ids = bucket.ids or {}; bucket.names = bucket.names or {}
+    bucket.products = bucket.products or {}
+  end
+  local captured = 0
+  local function record(rid, name, productID)
+    if rid then
+      store.ids[rid] = true
+      if bucket then bucket.ids[rid] = true end
+    end
+    local n = NormalizeRecipeName(name)
+    if n then
+      store.names[n] = true
+      if bucket then bucket.names[n] = true end
+      -- legacy flat name set kept for older builds / exports
+      db.knownRecipeNames = db.knownRecipeNames or {}
+      db.knownRecipeNames[name] = true
+    end
+    if productID then
+      store.products[productID] = true
+      if bucket then bucket.products[productID] = true end
+    end
+    if rid or n or productID then captured = captured + 1 end
+  end
+  if C_TradeSkillUI and C_TradeSkillUI.GetAllRecipeIDs
+     and C_TradeSkillUI.GetRecipeInfo then
+    for _, rid in ipairs(Safe(C_TradeSkillUI.GetAllRecipeIDs) or {}) do
+      local info = Safe(C_TradeSkillUI.GetRecipeInfo, rid)
+      if type(info) == "table" and info.learned then
+        local productID = info.itemID
+        if not productID and C_TradeSkillUI.GetRecipeItemLink then
+          productID = LinkItemID(
+            Safe(C_TradeSkillUI.GetRecipeItemLink, rid))
+        end
+        record(rid, info.name, productID)
       end
     end
   end
-  if not anyLive then
-    local profs = db and db.character and db.character.professions
-    local names = profs and profs.knownRecipes
-    if type(names) == "table" then
-      for _, n in ipairs(names) do known[n] = true end
+  if GetNumTradeSkills and GetTradeSkillInfo then
+    local n = Safe(GetNumTradeSkills) or 0
+    for i = 1, n do
+      local name, kind = Safe(GetTradeSkillInfo, i)
+      if name and kind ~= "header" and not IsSecret(name) then
+        local rid = nil
+        if GetTradeSkillRecipeLink then
+          local link = Safe(GetTradeSkillRecipeLink, i)
+          if type(link) == "string" and not IsSecret(link) then
+            rid = tonumber(link:match("|Henchant:(%d+)") or "")
+               or tonumber(link:match("|Hspell:(%d+)") or "")
+          end
+        end
+        local productID = GetTradeSkillItemLink
+          and LinkItemID(Safe(GetTradeSkillItemLink, i)) or nil
+        record(rid, name, productID)
+      end
     end
-    if db and db.knownRecipeNames then
-      for n in pairs(db.knownRecipeNames) do known[n] = true end
+  end
+  if bucket and captured > 0 then
+    bucket.syncedAt = (time and time()) or 0
+    bucket.count = captured
+  end
+  if captured > 0 then knownCache = nil end
+  return captured
+end
+
+local function KnownRecipes()
+  -- Flat set: [recipeID], ["name:<normalized>"], ["prod:<itemID>"].
+  -- ALL sources unioned; no source suppresses another.
+  local now = (time and time()) or 0
+  if knownCache and now - knownCacheAt < 30 then return knownCache end
+  local known, anyLive, count = {}, false, 0
+  local function addID(id)
+    if id and not known[id] then known[id] = true; count = count + 1 end
+  end
+  -- Persisted capture (per-profession store + legacy name set)
+  local store = db and db.knownRecipes
+  if type(store) == "table" then
+    for id in pairs(store.ids or {}) do addID(id) end
+    for n in pairs(store.names or {}) do
+      known["name:" .. n] = true; count = count + 1
+    end
+    for pid in pairs(store.products or {}) do
+      known["prod:" .. pid] = true
+    end
+  end
+  if db and db.knownRecipeNames then
+    for n in pairs(db.knownRecipeNames) do
+      AddKnownName(known, n); count = count + 1
+    end
+  end
+  local profs = db and db.character and db.character.professions
+  local scanNames = profs and profs.knownRecipes
+  if type(scanNames) == "table" then
+    for _, n in ipairs(scanNames) do
+      AddKnownName(known, n); count = count + 1
+    end
+  end
+  -- Live sweep over the catalog: GetRecipeInfo learned flag plus
+  -- a positive spellbook check. Positive-only: a recipe the
+  -- client does not report never erases a persisted known.
+  local d = ProfData()
+  if d then
+    local spellKnown = IsPlayerSpell or IsSpellKnown
+    for _, r in ipairs(d.recipes) do
+      local learned = false
+      if C_TradeSkillUI and C_TradeSkillUI.GetRecipeInfo then
+        local info = Safe(C_TradeSkillUI.GetRecipeInfo, r[1])
+        if type(info) == "table" and info.learned ~= nil then
+          anyLive = true
+          learned = info.learned and true or false
+        end
+      end
+      if not learned and spellKnown then
+        learned = Safe(spellKnown, r[1]) and true or false
+      end
+      if learned then
+        addID(r[1]); AddKnownName(known, r[7])
+        if r[3] then known["prod:" .. r[3]] = true end
+      end
     end
   end
   known._live = anyLive
+  known._empty = count == 0
+  known._synced = {}
+  if type(store) == "table" and type(store.byProfession) == "table" then
+    for prof, b in pairs(store.byProfession) do
+      if type(b) == "table" and (b.count or 0) > 0 then
+        known._synced[prof] = true
+      end
+    end
+  end
   knownCache, knownCacheAt = known, now
   return known
+end
+
+local function IsKnownRecipe(known, rec)
+  if known[rec.id] then return true end
+  if rec.product and known["prod:" .. rec.product] then return true end
+  local n = NormalizeRecipeName(rec.name)
+  if n and known["name:" .. n] then return true end
+  -- product item name vs captured recipe name (and verb variants)
+  local pn = NormalizeRecipeName(ItemName(rec.product))
+  if pn and known["name:" .. pn] then return true end
+  if n then
+    for _, verb in ipairs({ "smelt", "create", "transmute" }) do
+      if n:sub(1, #verb) == verb and known["name:" .. n:sub(#verb + 1)] then
+        return true
+      end
+    end
+  end
+  return false
 end
 
 local function ScanInventory()
@@ -3315,7 +3516,7 @@ local function BuyRecipeRows()
   for _, rec in ipairs(idx.recipes) do
     local skill = profs[rec.prof]
     if skill and rec.skill <= skill
-       and not known[rec.id] and not known[rec.name]
+       and not IsKnownRecipe(known, rec)
        and (profFilter == "All" or profFilter == rec.prof) then
       local profit, outVal, matCost, breakdown = CraftProfit(rec)
       if profit and profit > 0 then
@@ -3325,8 +3526,13 @@ local function BuyRecipeRows()
             or rec.name:lower():find(searchText, 1, true)
             or ItemName(rec.product):lower():find(searchText, 1, true)
           if searchOk then
+            -- Recipe price from the ACTIVE scan source only
+            -- (Auctionator/AHledger); no bundled/vendor guess.
             local schematicPrice = rec.schematic
-              and MatCost(rec.schematic) or nil
+              and ForeverFarmPrices
+              and ForeverFarmPrices.ActivePriceByID
+              and ForeverFarmPrices.ActivePriceByID(rec.schematic)
+              or nil
             rows[#rows + 1] = {
               rec = rec, profit = profit, outVal = outVal,
               matCost = matCost, breakdown = breakdown, freq = freq,
@@ -3342,7 +3548,13 @@ local function BuyRecipeRows()
       end
     end
   end
-  table.sort(rows, function(a, b) return a.score > b.score end)
+  -- Priced recipes first (you can act on them today);
+  -- unpriced / source-unknown ones rank below, by score.
+  table.sort(rows, function(a, b)
+    local ap, bp = a.schematicPrice ~= nil, b.schematicPrice ~= nil
+    if ap ~= bp then return ap end
+    return a.score > b.score
+  end)
   return rows
 end
 
@@ -3363,7 +3575,7 @@ local function Consume(id, qty, inv, consumed, known, idx, depth)
   local makers = idx.byProduct[id]
   if not makers then return false end
   for _, maker in ipairs(makers) do
-    if known[maker.id] or known[maker.name] then
+    if IsKnownRecipe(known, maker) then
       local batches = math.ceil(qty / maker.qty)
       local invCopy, consCopy = {}, {}
       for k, v in pairs(inv) do invCopy[k] = v end
@@ -3396,7 +3608,7 @@ local function CraftWithMatsRows()
   local profFilter = db.settings and db.settings.profFilter or "All"
   local inventory, bankUsed = ScanInventory()
   for _, rec in ipairs(idx.recipes) do
-    if profs[rec.prof] and (known[rec.id] or known[rec.name])
+    if profs[rec.prof] and IsKnownRecipe(known, rec)
        and (profFilter == "All" or profFilter == rec.prof) then
       -- max craftable via incremental simulation (cap 100 crafts)
       local inv, consumed, crafts = {}, {}, 0
@@ -3469,8 +3681,8 @@ local function BuildProfRow(parent, rowData, rank, y)
   row:SetSize(PanelContentWidth(), 26)
   row:SetPoint("TOPLEFT", 0, y)
   if row.SetBackdrop then
-    row:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-                      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+    row:SetBackdrop({ bgFile = "Interface\Tooltips\UI-Tooltip-Background",
+                      edgeFile = "Interface\Tooltips\UI-Tooltip-Border",
                       edgeSize = 10, insets = { left = 3, right = 3, top = 3, bottom = 3 } })
     if expanded then row:SetBackdropColor(0.16, 0.12, 0.05, 0.95)
     else row:SetBackdropColor(0.05, 0.04, 0.03, 0.85) end
@@ -3484,9 +3696,14 @@ local function BuildProfRow(parent, rowData, rank, y)
   if head.SetMaxLines then Safe(head.SetMaxLines, head, 1) end
   local sub
   if profView == "buy" then
-    sub = string.format("%s · skill %d · %s listed",
+    sub = string.format("%s · skill %d · %s listed · %s",
       rec.prof, rec.skill,
-      rowData.freq and tostring(rowData.freq) or "?")
+      rowData.freq and tostring(rowData.freq) or "?",
+      rowData.schematicPrice
+        and ("recipe ~" .. Money(rowData.schematicPrice)
+             .. ", pays back in " .. (rowData.payback or 0)
+             .. " crafts")
+        or "recipe price unknown (trainer/vendor/drop)")
   else
     sub = string.format("%s · %s x%d · %s listed",
       rowData.verdict, ItemName(rec.product),
@@ -3535,15 +3752,15 @@ local function BuildProfRow(parent, rowData, rank, y)
       if rec.schematic then
         d:Table(PARCH .. "Learn from|r", PARCH .. ItemName(rec.schematic) .. "|r", 190)
         if rowData.schematicPrice then
-          d:Table(PARCH .. "Schematic on AH|r",
+          d:Table(PARCH .. "Recipe price (active scan)|r",
             GOLD .. "~" .. Money(rowData.schematicPrice) .. "|r")
           d:Table(PARCH .. "Pays back in|r",
             GOLD .. (rowData.payback or 0) .. " crafts|r")
         else
-          d:Note(MUTED .. "Schematic not priced in current scan (vendor/drop source not in data).|r")
+          d:Note(MUTED .. "Recipe price unknown in active scan - source trainer/vendor/drop unknown; ranked below priced recipes.|r")
         end
       else
-        d:Note(MUTED .. "No schematic item in data (trainer/vendor/drop source unknown).|r")
+        d:Note(MUTED .. "Recipe price unknown - no schematic item in data (trainer/vendor/drop source unknown); ranked below priced recipes.|r")
       end
     else
       d:Section("Summary")
@@ -3753,8 +3970,8 @@ local function BuildRepRow(parent, rowData, rank, y)
   row:SetSize(PanelContentWidth(), 26)
   row:SetPoint("TOPLEFT", 0, y)
   if row.SetBackdrop then
-    row:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-                      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+    row:SetBackdrop({ bgFile = "Interface\Tooltips\UI-Tooltip-Background",
+                      edgeFile = "Interface\Tooltips\UI-Tooltip-Border",
                       edgeSize = 10, insets = { left = 3, right = 3, top = 3, bottom = 3 } })
     if expanded then row:SetBackdropColor(0.16, 0.12, 0.05, 0.95)
     elseif fac.featured then row:SetBackdropColor(0.10, 0.10, 0.04, 0.95)
@@ -4093,7 +4310,7 @@ local function BuildSettingsRows(child)
   r, h = SettingsTextBlock(child, y, "Prices & data", priceLines)
   rows[#rows + 1] = r; y = y - h - 6
 
-  local version = "0.9.6"
+  local version = "0.9.7"
   if GetAddOnMetadata then
     version = Safe(GetAddOnMetadata, ADDON, "Version") or version
   end
@@ -4161,6 +4378,35 @@ RefreshPanel = function()
     panel.rows = srows
   elseif panelTab == "profs" then
     farms = profView == "buy" and BuyRecipeRows() or CraftWithMatsRows()
+    -- Known set empty / none of your professions synced yet:
+    -- buy list cannot exclude known recipes reliably.
+    local knownNow = KnownRecipes()
+    local anySynced = false
+    for prof in pairs(CharProfessions()) do
+      if knownNow._synced and knownNow._synced[prof] then
+        anySynced = true
+      end
+    end
+    if knownNow._empty or not anySynced then
+      local banner = CreateFrame("Frame", nil, child, "BackdropTemplate")
+      banner:SetSize(PanelContentWidth(), 36)
+      banner:SetPoint("TOPLEFT", 0, y)
+      if banner.SetBackdrop then
+        banner:SetBackdrop({ bgFile = "Interface\Tooltips\UI-Tooltip-Background",
+          edgeFile = "Interface\Tooltips\UI-Tooltip-Border",
+          edgeSize = 10, insets = { left = 3, right = 3, top = 3, bottom = 3 } })
+        banner:SetBackdropColor(0.16, 0.10, 0.02, 0.95)
+      end
+      local bt = banner:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+      bt:SetPoint("TOPLEFT", 10, -6)
+      bt:SetPoint("TOPRIGHT", -10, -6)
+      bt:SetJustifyH("LEFT")
+      bt:SetText(GOLD .. "Known recipes not synced|r" .. PARCH ..
+        " - open each profession window once (incl. Mining) so " ..
+        "known recipes are excluded from Buy recipes.|r")
+      panel.rows[#panel.rows + 1] = banner
+      y = y - 40
+    end
     for i, r in ipairs(farms) do
       if i > 60 then break end
       local rowFrame, h = BuildProfRow(child, r, i, y)
@@ -4824,7 +5070,7 @@ local function OnEventHandler(_, event, ...)
             function() pcall(RefreshPins, false) end)
     end
     if db.currentMob then pcall(ApplyMacro, db.currentMob) end
-    Print("v0.9.6 loaded. /ffarm for the panel (Farms/Quests/Reps/Profs/Settings), /ffarm help for commands.")
+    Print("v0.9.7 loaded. /ffarm for the panel (Farms/Quests/Reps/Profs/Settings), /ffarm help for commands.")
 
   elseif event == "BANKFRAME_OPENED" then
     pcall(ScanBank)
@@ -4836,30 +5082,14 @@ local function OnEventHandler(_, event, ...)
       or event == "TRADE_SKILL_LIST_UPDATE"
       or event == "TRADE_SKILL_DATA_SOURCE_CHANGED"
       or event == "SKILL_LINES_CHANGED" then
-    -- Capture known recipe names (modern C_TradeSkillUI first,
-    -- legacy profession-window APIs as fallback).
-    if C_TradeSkillUI and C_TradeSkillUI.GetAllRecipeIDs
-       and C_TradeSkillUI.GetRecipeInfo then
-      db.knownRecipeNames = db.knownRecipeNames or {}
-      for _, rid in ipairs(Safe(C_TradeSkillUI.GetAllRecipeIDs) or {}) do
-        local info = Safe(C_TradeSkillUI.GetRecipeInfo, rid)
-        if info and info.learned and info.name
-           and not IsSecret(info.name) then
-          db.knownRecipeNames[info.name] = true
-        end
+    -- Capture known recipes (IDs/names/products, per profession)
+    -- from the open profession window; Mining smelts included.
+    if db then
+      local okCap, captured = pcall(CaptureKnownRecipes)
+      if okCap and captured and captured > 0
+         and panel and panel:IsShown() and panelTab == "profs" then
+        RefreshPanel()
       end
-      knownCache = nil
-    end
-    if GetNumTradeSkills and GetTradeSkillInfo then
-      db.knownRecipeNames = db.knownRecipeNames or {}
-      local n = Safe(GetNumTradeSkills) or 0
-      for i = 1, n do
-        local name, kind = Safe(GetTradeSkillInfo, i)
-        if name and kind ~= "header" and not IsSecret(name) then
-          db.knownRecipeNames[name] = true
-        end
-      end
-      knownCache = nil
     end
 
   elseif event == "TAXIMAP_OPENED" then
