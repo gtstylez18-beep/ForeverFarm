@@ -1,4 +1,4 @@
--- ForeverFarm v0.9.2 — ranked farming
+-- ForeverFarm v0.9.3 — ranked farming
 -- companion addon for WoW Forever .
 -- Dashboard = brain (prices, rankings). This addon = hands + eyes:
 --   * character auto-read (class/professions/recipes/stats/gear/gold/bags/rep)
@@ -2054,6 +2054,9 @@ end
 local function CreateHUD()
   local f = CreateFrame("Frame", "ForeverFarmHUD", UIParent, "BackdropTemplate")
   f:SetSize(270, 170)
+  if db and db.settings and db.settings.hudScale then
+    Safe(f.SetScale, f, db.settings.hudScale)
+  end
   f:SetPoint("CENTER", UIParent, "CENTER", 320, 120)
   f:SetMovable(true); f:EnableMouse(true); f:RegisterForDrag("LeftButton")
   f:SetScript("OnDragStart", function(self) self:StartMoving() end)
@@ -2062,7 +2065,9 @@ local function CreateHUD()
   local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   title:SetPoint("TOPLEFT", 12, -10); title:SetText(GOLD .. "ForeverFarm Session|r")
   local text = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  text:SetPoint("TOPLEFT", 12, -30); text:SetJustifyH("LEFT")
+  text:SetPoint("TOPLEFT", 12, -30); text:SetPoint("TOPRIGHT", -12, -30)
+  text:SetJustifyH("LEFT"); text:SetWordWrap(true)
+  if text.SetSpacing then Safe(text.SetSpacing, text, 2) end
   f.text = text
   local tb = CreateFrame("Button", nil, f, "SecureActionButtonTemplate,UIPanelButtonTemplate")
   tb:SetSize(230, 24); tb:SetPoint("BOTTOM", 0, 12)
@@ -2082,6 +2087,29 @@ local function CreateHUD()
     UpdateHUD()
   end)
   f.lootBtn = lootBtn
+  -- Drag bottom-right corner to scale the HUD (persisted).
+  local grip = CreateFrame("Button", nil, f)
+  grip:SetSize(18, 18); grip:SetPoint("BOTTOMRIGHT", -2, 2)
+  grip:SetFrameLevel((f:GetFrameLevel() or 0) + 10)
+  local gripTex = grip:CreateTexture(nil, "OVERLAY")
+  gripTex:SetAllPoints()
+  gripTex:SetTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
+  grip:SetScript("OnMouseDown", function()
+    f._hudSizing = true
+    if f.SetResizable then Safe(f.SetResizable, f, true) end
+    Safe(f.StartSizing, f, "BOTTOMRIGHT")
+  end)
+  grip:SetScript("OnMouseUp", function()
+    if not f._hudSizing then return end
+    f._hudSizing = false
+    Safe(f.StopMovingOrSizing, f)
+    local scale = math.max(0.75, math.min(1.6, (f:GetWidth() or 270) / 270))
+    f:SetSize(270, math.max(170, f:GetHeight() or 170))
+    Safe(f.SetScale, f, scale)
+    if db and db.settings then db.settings.hudScale = scale end
+    UpdateHUD()
+  end)
+  f.hudGrip = grip
   f:SetScript("OnUpdate", function(self, elapsed)
     self._t = (self._t or 0) + elapsed
     if self._t > 1 then self._t = 0; UpdateHUD() end
@@ -2528,10 +2556,152 @@ local function SetPanelTab(tab)
   if panel and panel:IsShown() then RefreshPanel() end
 end
 
+
+----------------------------------------------------------------------
+-- v0.9.3 readable expanded rows + resizable panel.
+-- Expanded detail is built as sections / bullets / table rows
+-- (left label, right-aligned value) instead of one wall of text.
+-- Headers 13 gold, body 12 parchment, secondary 11 muted, zebra
+-- bands on table rows, long lists capped with Show all.
+----------------------------------------------------------------------
+local showAllDetails = {}
+
+local function PanelContentWidth()
+  if panel and panel.GetWidth then
+    local w = panel:GetWidth() or 560
+    return math.max(440, math.floor(w - 60))
+  end
+  return 500
+end
+
+local function DetailFont(fs, size)
+  if fs and fs.GetFont and fs.SetFont then
+    local font, _, flags = fs:GetFont()
+    if font then Safe(fs.SetFont, fs, font, size, flags) end
+  end
+  if fs and fs.SetSpacing then Safe(fs.SetSpacing, fs, 2) end
+end
+
+local function DetailEstHeight(text, width, size)
+  local plain = tostring(text or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+  local chars = math.max(18, math.floor(width / (size * 0.52)))
+  local lines = 0
+  for part in (plain .. "\n"):gmatch("(.-)\n") do
+    lines = lines + math.max(1, math.ceil(#part / chars))
+  end
+  return lines * (size + 5)
+end
+
+local function NewDetail(row, key)
+  local width = (row.GetWidth and row:GetWidth()) or PanelContentWidth()
+  local d = { row = row, key = key, width = width, inner = width - 20,
+              y = -34, zebra = false }
+  function d:Section(title)
+    if self.y < -34 then self.y = self.y - 8 end
+    local band = CreateFrame("Frame", nil, self.row, "BackdropTemplate")
+    band:SetSize(self.inner, 24)
+    band:SetPoint("TOPLEFT", 10, self.y)
+    if band.SetBackdrop then
+      band:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background" })
+      band:SetBackdropColor(0.23, 0.17, 0.06, 0.95)
+    end
+    local fs = band:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    DetailFont(fs, 13)
+    fs:SetPoint("LEFT", 8, 0)
+    fs:SetPoint("RIGHT", -8, 0)
+    fs:SetJustifyH("LEFT"); fs:SetWordWrap(false)
+    if fs.SetMaxLines then Safe(fs.SetMaxLines, fs, 1) end
+    fs:SetText(GOLD .. title .. "|r")
+    self.y = self.y - 29
+    self.zebra = false
+  end
+  function d:Bullet(text, size)
+    size = size or 12
+    local h = math.max(19, DetailEstHeight(text, self.inner - 20, size) + 4)
+    local dot = self.row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    DetailFont(dot, size)
+    dot:SetPoint("TOPLEFT", 14, self.y - 2)
+    dot:SetText(GOLD .. "•|r")
+    local fs = self.row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    DetailFont(fs, size)
+    fs:SetPoint("TOPLEFT", 28, self.y - 2)
+    fs:SetWidth(self.inner - 24)
+    fs:SetJustifyH("LEFT"); fs:SetWordWrap(true)
+    fs:SetText(text)
+    if fs.GetStringHeight then
+      local sh = Safe(fs.GetStringHeight, fs)
+      if sh and sh + 6 > h then h = sh + 6 end
+    end
+    self.y = self.y - h - 2
+  end
+  function d:Note(text) self:Bullet(text, 11) end
+  function d:Table(left, right, rightWidth)
+    rightWidth = rightWidth or 132
+    local leftWidth = math.max(160, self.inner - rightWidth - 24)
+    local h = math.max(20,
+      DetailEstHeight(left, leftWidth, 12) + 6,
+      DetailEstHeight(right, rightWidth, 12) + 6)
+    if self.zebra then
+      local band = CreateFrame("Frame", nil, self.row, "BackdropTemplate")
+      band:SetSize(self.inner, h)
+      band:SetPoint("TOPLEFT", 10, self.y)
+      if band.SetBackdrop then
+        band:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background" })
+        band:SetBackdropColor(1, 1, 1, 0.055)
+      end
+    end
+    self.zebra = not self.zebra
+    local lfs = self.row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    DetailFont(lfs, 12)
+    lfs:SetPoint("TOPLEFT", 16, self.y - 3)
+    lfs:SetWidth(leftWidth)
+    lfs:SetJustifyH("LEFT"); lfs:SetWordWrap(true)
+    lfs:SetText(left)
+    local rfs = self.row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    DetailFont(rfs, 12)
+    rfs:SetPoint("TOPRIGHT", -16, self.y - 3)
+    rfs:SetWidth(rightWidth)
+    rfs:SetJustifyH("RIGHT"); rfs:SetWordWrap(true)
+    rfs:SetText(right or "")
+    if lfs.GetStringHeight then
+      local sh = Safe(lfs.GetStringHeight, lfs)
+      if sh and sh + 7 > h then h = sh + 7 end
+    end
+    if rfs.GetStringHeight then
+      local sh = Safe(rfs.GetStringHeight, rfs)
+      if sh and sh + 7 > h then h = sh + 7 end
+    end
+    self.y = self.y - h - 1
+  end
+  function d:ShowAll(total, shown, label, stateKey)
+    if not total or total <= shown then return end
+    stateKey = stateKey or self.key
+    local btn = GoldButton(self.row,
+      showAllDetails[stateKey] and "Show fewer"
+        or ("Show all " .. total .. (label and (" " .. label) or "")),
+      150, 20)
+    btn:SetPoint("TOPLEFT", 12, self.y - 2)
+    btn:SetScript("OnClick", function()
+      showAllDetails[stateKey] = not showAllDetails[stateKey]
+      RefreshPanel()
+    end)
+    self.y = self.y - 27
+  end
+  function d:Finish(footerHeight)
+    return -self.y + (footerHeight or 12)
+  end
+  return d
+end
+
+local function DetailLimit(key, total, cap)
+  if showAllDetails[key] then return total end
+  return math.min(total, cap or 10)
+end
+
 local function BuildRow(parent, farm, rank, y)
   local expanded = expandedName == farm.name
   local row = CreateFrame("Button", nil, parent, "BackdropTemplate")
-  row:SetSize(500, expanded and 0 or 26)  -- height set below when expanded
+  row:SetSize(PanelContentWidth(), expanded and 0 or 26)  -- height set below when expanded
   row:SetPoint("TOPLEFT", 0, y)
   if row.SetBackdrop then
     row:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
@@ -2585,119 +2755,129 @@ local function BuildRow(parent, farm, rank, y)
   gph:SetText(string.format("%s%.1fg|r%s/hr|r", GOLD, effValue, MUTED))
   local height = 26
   if expanded then
-    local lines = {}
+    local d = NewDetail(row, "farm:" .. farm.name)
+    d:Section("Summary")
     if farm.note and farm.note ~= "" then
-      lines[#lines + 1] = MUTED .. farm.note .. "|r"
+      d:Bullet(MUTED .. farm.note .. "|r")
     end
     do
       local badge = ClassBadge(farm)
       local mine = CharClass()
       if badge then
-        lines[#lines + 1] = string.format("%sClass: %s|r%s%s|r",
-          PARCH, badge, MUTED,
-          mine and (" (you: " .. (CLASS_NAMES[mine] or mine) .. ")") or "")
+        d:Table(PARCH .. "Class|r",
+          PARCH .. badge .. "|r" .. MUTED ..
+          (mine and (" (you: " .. (CLASS_NAMES[mine] or mine) .. ")") or "") .. "|r", 190)
       elseif farm.kind == "open" and mine then
         local pace = ForeverFarmClassFarms and ForeverFarmClassFarms.openPace
                      and ForeverFarmClassFarms.openPace[mine]
         if pace then
-          lines[#lines + 1] = MUTED .. (CLASS_NAMES[mine] or mine) ..
-            " pace: " .. pace.note .. "|r"
+          d:Bullet(MUTED .. (CLASS_NAMES[mine] or mine) ..
+            " pace: " .. pace.note .. "|r")
         end
       end
       local tag = FarmTag(farm)
-      if tag and tag.classNote then
-        lines[#lines + 1] = MUTED .. tag.classNote .. "|r"
-      end
+      if tag and tag.classNote then d:Note(MUTED .. tag.classNote .. "|r") end
       for _, req in ipairs(FarmReqs(farm)) do
         local met = ReqMet(req)
         local mark = met == true and "|cff1eff00[ok]|r"
                   or met == false and "|cffff4040[missing]|r"
                   or MUTED .. "[check]|r"
-        lines[#lines + 1] = "  " .. mark .. " " .. PARCH .. req.label .. "|r"
+        d:Table(PARCH .. req.label .. "|r", mark, 90)
       end
       if stack.classBase then
-        lines[#lines + 1] = MUTED .. "Class-specific value for " ..
-          (CLASS_NAMES[mine] or mine or "?") .. ": " ..
-          string.format("%.1fg/hr base|r", stack.classBase)
+        d:Table(PARCH .. "Class-specific base|r",
+          GOLD .. string.format("%.1fg/hr|r", stack.classBase))
       end
       if stack.profMissing then
-        lines[#lines + 1] = MUTED .. "Value reduced: no " ..
-          stack.profMissing .. " (top end needs it)|r"
+        d:Note(MUTED .. "Value reduced: no " .. stack.profMissing ..
+          " (top end needs it)|r")
       end
       if stack.paceFactor then
-        lines[#lines + 1] = MUTED .. string.format(
-          "Pace x%.2f (%s)|r", stack.paceFactor, stack.paceNote or "class pace")
+        d:Table(PARCH .. "Pace|r", string.format("%sx%.2f|r %s%s|r",
+          GOLD, stack.paceFactor, MUTED, stack.paceNote or "class pace"))
       end
     end
-    for _, d in ipairs(farm.drops or {}) do
-      local quality = 1
-      if d.price and d.price >= 100000 then quality = 4
-      elseif d.price and d.price >= 20000 then quality = 3
-      elseif d.price and d.price >= 5000 then quality = 2 end
-      lines[#lines + 1] = string.format("|c%s%s|r  %s%.2g%% · %s%s|r",
-        RARITY[quality], d.name, MUTED, d.chance or 0, Money(d.price), "|r")
+    d:Table(PARCH .. "Session " .. eff.sessionMin .. " min|r",
+      string.format("%snet ~%.1fg|r %s(%.1fg/hr eff.)|r",
+        GOLD, eff.netGold, MUTED, effValue), 190)
+    d:Bullet(string.format(
+      "%sTravel ~%.0fm + setup %dm -> %.0fm farming%s|r",
+      eff.travelHeavy and "|cffff4040" or MUTED, eff.travelMin,
+      eff.setupMin, eff.farmMin,
+      eff.travelHeavy and (" - travel-heavy for " .. eff.sessionMin .. "m") or ""), 11)
+    if farm.drops and #farm.drops > 0 then
+      d:Section("Drops")
+      local limit = DetailLimit(d.key, #farm.drops, 10)
+      for i = 1, limit do
+        local drop = farm.drops[i]
+        local quality = 1
+        if drop.price and drop.price >= 100000 then quality = 4
+        elseif drop.price and drop.price >= 20000 then quality = 3
+        elseif drop.price and drop.price >= 5000 then quality = 2 end
+        d:Table(string.format("|c%s%s|r", RARITY[quality], drop.name),
+          string.format("%s%.2g%%|r %s· %s|r",
+            PARCH, drop.chance or 0, MUTED, Money(drop.price)), 150)
+      end
+      d:ShowAll(#farm.drops, limit, "drops")
     end
     if farm.waypoints then
-      for _, d in ipairs(farm.counts or {}) do
-        lines[#lines + 1] = string.format("%s%s|r  %s%d spawn points · ~%s/node|r",
-          PARCH, d.name, MUTED, d.count, Money(d.val))
+      d:Section("Node spawns")
+      local counts = farm.counts or {}
+      local limit = DetailLimit(d.key .. ":nodes", #counts, 10)
+      for i = 1, limit do
+        local c = counts[i]
+        d:Table(PARCH .. c.name .. "|r",
+          string.format("%s%d pts|r %s· ~%s/node|r",
+            PARCH, c.count, MUTED, Money(c.val)), 170)
       end
-      lines[#lines + 1] = MUTED .. "~" .. farm.loopMin .. " min loop · ~" ..
-        farm.expHarvests .. " harvests/pass · ~" .. farm.loopVal ..
-        "g/pass after competition haircut|r"
-      lines[#lines + 1] = MUTED .. "Full-map loop, terrain-followable path. Estimate: ~12min node respawn, 35% competition. Fly: " ..
-        (farm.fp or "?") .. "|r"
+      d:ShowAll(#counts, limit, "node types", d.key .. ":nodes")
+      d:Section("Route")
+      d:Table(PARCH .. "Loop|r", string.format("%s~%s min|r %s· ~%s harvests/pass|r",
+        GOLD, tostring(farm.loopMin), MUTED, tostring(farm.expHarvests)), 190)
+      d:Table(PARCH .. "Value per pass|r",
+        GOLD .. "~" .. tostring(farm.loopVal) .. "g|r" ..
+        MUTED .. " after competition haircut|r", 190)
+      d:Note(MUTED .. "Full-map, terrain-followable loop. Estimate: ~12 min node respawn, 35% competition.|r")
+      d:Table(PARCH .. "Fly to|r", PARCH .. (farm.fp or "?") .. "|r", 190)
     end
-    do
-      local travelLines = TravelPlanText(farm)
-      if travelLines then
-        for _, l in ipairs(travelLines) do
-          lines[#lines + 1] = GOLD .. l .. "|r"
-        end
-      end
+    local travelLines = TravelPlanText(farm)
+    if travelLines and #travelLines > 0 then
+      d:Section("Travel")
+      for _, l in ipairs(travelLines) do d:Bullet(GOLD .. l .. "|r") end
     end
     if farm.skin then
       local sk = farm.skin
-      lines[#lines + 1] = string.format("%sSkinning: %s ~%.1f|r %s· %s %d%% · %s%s|r",
-        PARCH, sk.leather, sk.qty, MUTED, sk.hide, sk.hideChance, Money(sk.price),
-        sk.extra and (" · " .. sk.extra .. " " .. sk.extraChance .. "%") or "")
+      d:Section("Skinning")
+      d:Table(PARCH .. sk.leather .. " ~" .. string.format("%.1f", sk.qty) .. "|r",
+        GOLD .. Money(sk.price) .. "|r", 130)
+      d:Bullet(MUTED .. sk.hide .. " " .. sk.hideChance .. "%" ..
+        (sk.extra and (" · " .. sk.extra .. " " .. sk.extraChance .. "%") or "") .. "|r", 11)
     end
-    -- value stack breakdown (total-value stacking)
-    lines[#lines + 1] = GOLD .. "Value stack:|r " .. string.format(
-      "%sdrops/cloth/vendor %.1f|r", PARCH, stack.drops)
+    d:Section("Value stack")
+    d:Table(PARCH .. "Drops / cloth / vendor|r",
+      GOLD .. string.format("%.1fg/hr|r", stack.drops))
     if stack.skin > 0 then
-      lines[#lines + 1] = string.format("  %s+ skinning %.1f|r %s(at ~%d kills/hr incl. skin time)|r",
-        PARCH, stack.skin, MUTED, math.floor(stack.effKph + 0.5))
+      d:Table(PARCH .. "Skinning|r " .. MUTED .. "(~" ..
+          math.floor(stack.effKph + 0.5) .. " kills/hr incl. skin time)|r",
+        GOLD .. string.format("+%.1fg/hr|r", stack.skin))
     elseif stack.skinPotential > 0 then
-      lines[#lines + 1] = string.format("  %s+ skinning %.1f potential|r %s(%s)|r",
-        MUTED, stack.skinPotential, MUTED,
-        KnowsProfession("Skinning") and "toggle off" or "requires Skinning - not counted")
+      d:Table(MUTED .. "Skinning potential (" ..
+          (KnowsProfession("Skinning") and "toggle off"
+           or "requires Skinning") .. ")|r",
+        MUTED .. string.format("+%.1fg/hr|r", stack.skinPotential))
     end
     if stack.nodes > 0 then
-      lines[#lines + 1] = string.format("  %s+ nearby %s nodes %.1f|r %s(opportunistic, est.)|r",
-        PARCH, stack.nodeProf or "", stack.nodes, MUTED)
+      d:Table(PARCH .. "Nearby " .. (stack.nodeProf or "") ..
+          " nodes|r " .. MUTED .. "(opportunistic, est.)|r",
+        GOLD .. string.format("+%.1fg/hr|r", stack.nodes))
     end
-    lines[#lines + 1] = string.format("  %s= %.1fg/hr at farm|r", GOLD, totalValue)
-    lines[#lines + 1] = string.format(
-      "%sSession %dm: travel ~%.0fm + setup %dm -> %.0fm farming, net ~%.1fg (%.1fg/hr effective)%s|r",
-      eff.travelHeavy and "|cffff4040" or PARCH, eff.sessionMin,
-      eff.travelMin, eff.setupMin, eff.farmMin, eff.netGold, effValue,
-      eff.travelHeavy and (" - travel-heavy for " .. eff.sessionMin .. "m") or "")
+    d:Table(GOLD .. "Total at farm|r",
+      GOLD .. string.format("%.1fg/hr|r", totalValue))
     if farm.kph and farm.kph > 0 then
-      lines[#lines + 1] = MUTED .. "~" .. farm.kph .. " kills/hr assumed · drop chances are estimates|r"
+      d:Note(MUTED .. "~" .. farm.kph ..
+        " kills/hr assumed · drop chances are estimates|r")
     end
-    local body = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    body:SetPoint("TOPLEFT", 14, -28)
-    body:SetWidth(472)
-    body:SetJustifyH("LEFT")
-    body:SetWordWrap(true)
-    body:SetText(table.concat(lines, "\n"))
-    local bodyH = #lines * 14
-    if body.GetStringHeight then
-      local sh = Safe(body.GetStringHeight, body)
-      if sh and sh > bodyH then bodyH = sh end
-    end
-    height = 28 + bodyH + 34
+    height = d:Finish(38)
     local start = GoldButton(row, "Start Farm", 100, 22)
     start:SetPoint("BOTTOMLEFT", 10, 8)
     start:SetScript("OnClick", function() StartFarm(farm) end)
@@ -2799,7 +2979,7 @@ local function BuildQuestRow(parent, rowData, rank, y)
   local d = rowData.dungeon
   local expanded = expandedName == ("quests:" .. d.name)
   local row = CreateFrame("Button", nil, parent, "BackdropTemplate")
-  row:SetSize(500, 26)
+  row:SetSize(PanelContentWidth(), 26)
   row:SetPoint("TOPLEFT", 0, y)
   if row.SetBackdrop then
     row:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
@@ -2839,13 +3019,13 @@ local function BuildQuestRow(parent, rowData, rank, y)
   end
   local height = 26
   if expanded then
-    local lines = {}
-    lines[#lines + 1] = MUTED .. "Entrance: " .. d.zone .. " " ..
-      d.x .. ", " .. d.y .. " · XP at your level (Forever scaling: " ..
-      "full to +5, 80% +6, 60% +7, 50% floor +8)|r"
+    local det = NewDetail(row, "quests:" .. d.name)
+    det:Section("Summary")
+    det:Table(PARCH .. "Entrance|r",
+      PARCH .. d.zone .. " " .. d.x .. ", " .. d.y .. "|r", 190)
+    det:Note(MUTED .. "XP at your level (Forever scaling: full to +5, 80% +6, 60% +7, 50% floor +8).|r")
     if rowData.charLevel >= 60 then
-      lines[#lines + 1] = MUTED ..
-        "At 60 quest XP converts to gold; values show gold instead.|r"
+      det:Note(MUTED .. "At 60 quest XP converts to gold; values show gold instead.|r")
     end
     local sortedQuests = {}
     for _, e in ipairs(rowData.quests) do sortedQuests[#sortedQuests + 1] = e end
@@ -2857,20 +3037,22 @@ local function BuildQuestRow(parent, rowData, rank, y)
       elseif dqSort == "zone" then
         return (a.q.pickupZone or "") < (b.q.pickupZone or "")
       end
-      -- "rep" sort = XP/gold rewarded descending here
       return (a.xpNow or 0) > (b.xpNow or 0)
     end)
-    for _, entry in ipairs(sortedQuests) do
+    det:Section("Quests (" .. rowData.remaining .. " left of " ..
+      rowData.total .. ")")
+    local limit = DetailLimit(det.key, #sortedQuests, 10)
+    for i = 1, limit do
+      local entry = sortedQuests[i]
       local q = entry.q
-      local mark = entry.done and "|cff1eff00[done]|r" or "|cffffd100[ ]|r"
+      local mark = entry.done and "|cff1eff00[done]|r" or GOLD .. "[ ]|r"
       local value = rowData.charLevel >= 60
         and Money(q.gold60) or ((q.xpEst and "~" or "") .. entry.xpNow .. " XP")
-      local line = string.format("  %s %s%s|r %s(lvl %d, req %d) · %s|r",
+      local left = string.format("%s %s%s|r %s(lvl %d, req %d)|r",
         mark, entry.done and MUTED or PARCH, q.name, MUTED,
-        q.questLevel, q.minLevel, value)
+        q.questLevel, q.minLevel)
       if q.pickup then
-        line = line .. string.format("\n      %sPickup: %s%s|r", MUTED,
-          q.pickup,
+        left = left .. string.format("\n%sPickup: %s%s|r", MUTED, q.pickup,
           q.pickupZone and (" · " .. q.pickupZone ..
             (q.pickupX and q.pickupX >= 0
              and (" " .. q.pickupX .. ", " .. q.pickupY) or "")) or "")
@@ -2881,24 +3063,14 @@ local function BuildQuestRow(parent, rowData, rank, y)
           if not QuestDone(pid) then missing[#missing + 1] = pid end
         end
         if #missing > 0 then
-          line = line .. string.format("\n      %sChain: finish quest %s first|r",
+          left = left .. string.format("\n%sChain: finish quest %s first|r",
             MUTED, table.concat(missing, ", "))
         end
       end
-      lines[#lines + 1] = line
+      det:Table(left, GOLD .. value .. "|r", 110)
     end
-    local body = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    body:SetPoint("TOPLEFT", 14, -28)
-    body:SetWidth(472)
-    body:SetJustifyH("LEFT")
-    body:SetWordWrap(true)
-    body:SetText(table.concat(lines, "\n"))
-    local bodyH = #lines * 14
-    if body.GetStringHeight then
-      local sh = Safe(body.GetStringHeight, body)
-      if sh and sh > bodyH then bodyH = sh end
-    end
-    height = 28 + bodyH + 34
+    det:ShowAll(#sortedQuests, limit, "quests")
+    height = det:Finish(38)
     local pins = GoldButton(row, "Entrance pins", 110, 22)
     pins:SetPoint("BOTTOMLEFT", 10, 8)
     pins:SetScript("OnClick", function()
@@ -3281,7 +3453,7 @@ local function BuildProfRow(parent, rowData, rank, y)
   local key = "prof:" .. profView .. ":" .. rec.id
   local expanded = expandedName == key
   local row = CreateFrame("Button", nil, parent, "BackdropTemplate")
-  row:SetSize(500, 26)
+  row:SetSize(PanelContentWidth(), 26)
   row:SetPoint("TOPLEFT", 0, y)
   if row.SetBackdrop then
     row:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
@@ -3333,78 +3505,79 @@ local function BuildProfRow(parent, rowData, rank, y)
   end
   local height = 26
   if expanded then
-    local lines = {}
+    local d = NewDetail(row, key)
     if profView == "buy" then
-      lines[#lines + 1] = string.format(
-        "%sMakes %s x%d · sells ~%s after cut · mats %s · profit %s/craft|r",
-        MUTED, ItemName(rec.product), rec.qty, Money(rowData.outVal),
-        Money(rowData.matCost), Money(rowData.profit))
-      for _, b in ipairs(rowData.breakdown) do
-        lines[#lines + 1] = string.format("  %s%s x%d @ %s|r",
-          PARCH, ItemName(b.id), b.qty, Money(b.unit))
+      d:Section("Summary")
+      d:Table(PARCH .. "Makes|r",
+        PARCH .. ItemName(rec.product) .. " x" .. rec.qty .. "|r", 190)
+      d:Table(PARCH .. "Sells after cut|r", GOLD .. Money(rowData.outVal) .. "|r")
+      d:Table(PARCH .. "Mat cost|r", PARCH .. Money(rowData.matCost) .. "|r")
+      d:Table(GOLD .. "Profit per craft|r", GOLD .. Money(rowData.profit) .. "|r")
+      d:Section("Materials")
+      local limit = DetailLimit(d.key, #rowData.breakdown, 10)
+      for i = 1, limit do
+        local b = rowData.breakdown[i]
+        d:Table(PARCH .. ItemName(b.id) .. " x" .. b.qty .. "|r",
+          PARCH .. Money(b.unit) .. "|r " .. MUTED .. "each|r", 150)
       end
-      lines[#lines + 1] = MUTED .. "Frequency: "
-        .. (rowData.freq and (rowData.freq
-            .. " units listed in latest AHledger scan (supply proxy, not sales)")
-            or "unknown (no AHledger scan; Auctionator has no listed-qty data)")
-        .. "|r"
+      d:ShowAll(#rowData.breakdown, limit, "materials")
+      d:Section("Frequency")
+      d:Bullet(MUTED .. (rowData.freq and (rowData.freq ..
+        " units listed in latest AHledger scan (supply proxy, not sales)")
+        or "Unknown (no AHledger scan; Auctionator has no listed-qty data)") .. "|r")
+      d:Section("Learning it")
       if rec.schematic then
-        lines[#lines + 1] = string.format(
-          "%sLearn from: %s%s|r", MUTED, PARCH, ItemName(rec.schematic))
+        d:Table(PARCH .. "Learn from|r", PARCH .. ItemName(rec.schematic) .. "|r", 190)
         if rowData.schematicPrice then
-          lines[#lines + 1] = string.format(
-            "%sSchematic on AH ~%s · pays back in %d crafts|r",
-            MUTED, Money(rowData.schematicPrice), rowData.payback or 0)
+          d:Table(PARCH .. "Schematic on AH|r",
+            GOLD .. "~" .. Money(rowData.schematicPrice) .. "|r")
+          d:Table(PARCH .. "Pays back in|r",
+            GOLD .. (rowData.payback or 0) .. " crafts|r")
         else
-          lines[#lines + 1] = MUTED
-            .. "Schematic not priced in current scan (vendor/drop source not in data).|r"
+          d:Note(MUTED .. "Schematic not priced in current scan (vendor/drop source not in data).|r")
         end
       else
-        lines[#lines + 1] = MUTED
-          .. "No schematic item in data (trainer/vendor/drop source unknown).|r"
+        d:Note(MUTED .. "No schematic item in data (trainer/vendor/drop source unknown).|r")
       end
     else
-      lines[#lines + 1] = string.format(
-        "%s%s: craft %d (max %d from bags%s) -> %s x%d worth %s; mats sell raw for %s|r",
-        rowData.verdict == "Craft" and GOLD or MUTED, rowData.verdict,
-        rowData.capCrafts, rowData.crafts,
-        rowData.bankUsed and "+bank" or "",
-        ItemName(rec.product), rec.qty * rowData.crafts,
-        rowData.outTotal and Money(rowData.outTotal) or "?",
-        Money(rowData.matRawValue))
-      lines[#lines + 1] = MUTED .. "Base mats consumed from inventory:|r"
-      for _, b in ipairs(rowData.breakdown) do
-        lines[#lines + 1] = string.format("  %s%s x%d @ %s raw|r",
-          PARCH, ItemName(b.id), b.qty, Money(b.unit))
+      d:Section("Summary")
+      d:Table((rowData.verdict == "Craft" and GOLD or PARCH) ..
+          "Verdict: " .. rowData.verdict .. "|r",
+        GOLD .. (rowData.profit and Money(rowData.profit) or "?") .. "|r", 130)
+      d:Table(PARCH .. "Craft now|r",
+        PARCH .. rowData.capCrafts .. "|r " .. MUTED .. "(max " ..
+          rowData.crafts .. " from bags" ..
+          (rowData.bankUsed and "+bank" or "") .. ")|r", 190)
+      d:Table(PARCH .. "Output|r",
+        PARCH .. ItemName(rec.product) .. " x" ..
+          (rec.qty * rowData.crafts) .. "|r", 190)
+      d:Table(PARCH .. "Output value|r",
+        GOLD .. (rowData.outTotal and Money(rowData.outTotal) or "?") .. "|r")
+      d:Table(PARCH .. "Mats sell raw|r", PARCH .. Money(rowData.matRawValue) .. "|r")
+      d:Section("Base mats consumed")
+      local limit = DetailLimit(d.key, #rowData.breakdown, 10)
+      for i = 1, limit do
+        local b = rowData.breakdown[i]
+        d:Table(PARCH .. ItemName(b.id) .. " x" .. b.qty .. "|r",
+          PARCH .. Money(b.unit) .. "|r " .. MUTED .. "raw each|r", 150)
       end
+      d:ShowAll(#rowData.breakdown, limit, "materials")
+      d:Section("Demand")
       if rowData.saturated then
-        lines[#lines + 1] = "|cffff8000Saturated: crafting all "
-          .. rowData.crafts .. " makes more than currently listed ("
-          .. tostring(rowData.freq) .. "). Cap shown is ~10% of listed supply.|r"
+        d:Bullet("|cffff8000Saturated: crafting all " .. rowData.crafts ..
+          " makes more than currently listed (" .. tostring(rowData.freq) ..
+          "). Cap shown is ~10% of listed supply.|r")
       elseif rowData.freq then
-        lines[#lines + 1] = MUTED .. "Demand proxy: " .. rowData.freq
-          .. " listed; recommended cap ~10% of listed supply.|r"
+        d:Bullet(MUTED .. rowData.freq ..
+          " listed; recommended cap ~10% of listed supply.|r")
       else
-        lines[#lines + 1] = MUTED
-          .. "Demand unknown (no AHledger scan) - craft small batches.|r"
+        d:Bullet(MUTED .. "Demand unknown (no AHledger scan) - craft small batches.|r")
       end
       if rowData.verdict == "Hold" then
-        lines[#lines + 1] = MUTED
-          .. "Hold: missing AH/vendor price for output or a mat.|r"
+        d:Note(MUTED .. "Hold: missing AH/vendor price for output or a mat.|r")
       end
     end
-    local body = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    body:SetPoint("TOPLEFT", 14, -28)
-    body:SetWidth(472)
-    body:SetJustifyH("LEFT")
-    body:SetWordWrap(true)
-    body:SetText(table.concat(lines, "\n"))
-    local bodyH = #lines * 14
-    if body.GetStringHeight then
-      local sh = Safe(body.GetStringHeight, body)
-      if sh and sh > bodyH then bodyH = sh end
-    end
-    height = 28 + bodyH + 10
+    height = d:Finish(12)
   end
   row:SetHeight(height)
   return row, height
@@ -3571,7 +3744,7 @@ local function BuildRepRow(parent, rowData, rank, y)
   local fac = rowData.fac
   local expanded = expandedName == ("reps:" .. fac.name)
   local row = CreateFrame("Button", nil, parent, "BackdropTemplate")
-  row:SetSize(500, 26)
+  row:SetSize(PanelContentWidth(), 26)
   row:SetPoint("TOPLEFT", 0, y)
   if row.SetBackdrop then
     row:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
@@ -3622,15 +3795,21 @@ local function BuildRepRow(parent, rowData, rank, y)
   end
   local height = 26
   if expanded then
-    local lines = {}
-    lines[#lines + 1] = MUTED .. fac.rewards .. "|r"
-    lines[#lines + 1] = MUTED .. fac.note .. "|r"
+    local d = NewDetail(row, "reps:" .. fac.name)
+    d:Section("Summary")
+    if fac.rewards and fac.rewards ~= "" then
+      d:Bullet(PARCH .. fac.rewards .. "|r")
+    end
+    if fac.note and fac.note ~= "" then
+      d:Bullet(MUTED .. fac.note .. "|r", 11)
+    end
     if rowData.remaining and rowData.bestRepHr > 0 then
-      lines[#lines + 1] = string.format(
-        "%sFastest path: ~%.1f hr to %s farming %s (~%d rep/hr est.)|r",
-        PARCH, rowData.remaining / rowData.bestRepHr,
-        STANDING_NAMES[(rowData.sid or 4) + 1] or "next",
-        rowData.bestMob.name, rowData.bestRepHr)
+      d:Table(PARCH .. "Fastest path|r",
+        GOLD .. string.format("~%.1f hr|r", rowData.remaining / rowData.bestRepHr), 110)
+      d:Bullet(MUTED .. "To " ..
+        (STANDING_NAMES[(rowData.sid or 4) + 1] or "next") ..
+        " farming " .. rowData.bestMob.name .. " (~" ..
+        rowData.bestRepHr .. " rep/hr est.)|r", 11)
     end
     if rowData.toExalted and rowData.toExalted > 0 then
       local extra = ""
@@ -3638,10 +3817,9 @@ local function BuildRepRow(parent, rowData, rank, y)
         extra = string.format(" (~%.1f hr at best farm rate)",
                               rowData.toExalted / rowData.bestRepHr)
       end
-      lines[#lines + 1] = MUTED .. rowData.toExalted ..
-        " rep to Exalted" .. extra .. "|r"
+      d:Table(PARCH .. "Rep to Exalted|r",
+        GOLD .. rowData.toExalted .. "|r" .. MUTED .. extra .. "|r", 190)
     end
-    -- Featured Darnassus: Nightsaber cost breakdown
     if fac.featured then
       local runePrice = ForeverFarmPrices and ForeverFarmPrices.PriceByID
                         and ForeverFarmPrices.PriceByID(14047)
@@ -3649,8 +3827,7 @@ local function BuildRepRow(parent, rowData, rank, y)
       for _, q in ipairs(rowData.questsLeft) do
         if not q.cloth then questRep = questRep + (q.rep or 0) end
       end
-      lines[#lines + 1] = GOLD .. "Nightsaber path (Darnassus Exalted):|r"
-      -- quests by zone
+      d:Section("Nightsaber path")
       local byZone = {}
       for _, q in ipairs(rowData.questsLeft) do
         local z = q.zone or q.pickupZone or "?"
@@ -3659,12 +3836,13 @@ local function BuildRepRow(parent, rowData, rank, y)
       local zones = {}
       for z, r in pairs(byZone) do zones[#zones + 1] = { z, r } end
       table.sort(zones, function(a, b) return a[2] > b[2] end)
-      local zparts = {}
-      for _, zr in ipairs(zones) do
-        zparts[#zparts + 1] = zr[1] .. " " .. zr[2]
+      d:Bullet(PARCH .. "Quest rep left by zone|r", 12)
+      local zlimit = DetailLimit(d.key .. ":zones", #zones, 8)
+      for i = 1, zlimit do
+        d:Table(PARCH .. zones[i][1] .. "|r",
+          GOLD .. zones[i][2] .. " rep|r", 110)
       end
-      lines[#lines + 1] = "  " .. PARCH .. "Quest rep left by zone: " ..
-        table.concat(zparts, " · ") .. "|r"
+      d:ShowAll(#zones, zlimit, "zones", d.key .. ":zones")
       local function clothMath(label, repNeeded)
         if not repNeeded or repNeeded <= 0 then return end
         local afterQuests = math.max(0, repNeeded - questRep)
@@ -3672,30 +3850,28 @@ local function BuildRepRow(parent, rowData, rank, y)
         local stacksAll = math.ceil(repNeeded / 50)
         local costQ = runePrice and Money(stacksQ * 20 * runePrice) or "?"
         local costAll = runePrice and Money(stacksAll * 20 * runePrice) or "?"
-        lines[#lines + 1] = string.format(
-          "  %s%s: quests first (%d rep) then %d runecloth stacks (%s); all-runecloth %d stacks (%s)|r",
-          PARCH, label, questRep, stacksQ, costQ, stacksAll, costAll)
+        d:Bullet(PARCH .. label .. "|r", 12)
+        d:Table(MUTED .. "Quests first (" .. questRep ..
+            " rep), then runecloth|r",
+          GOLD .. stacksQ .. " stacks|r " .. MUTED .. "(" .. costQ .. ")|r", 170)
+        d:Table(MUTED .. "All runecloth|r",
+          PARCH .. stacksAll .. " stacks|r " .. MUTED .. "(" .. costAll .. ")|r", 170)
       end
       clothMath("From current standing", rowData.toExalted)
       clothMath("From start of Honored (33000 to Exalted)",
                 rowData.sid and rowData.sid <= 6 and 33000 or nil)
       clothMath("From start of Revered (21000 to Exalted)",
                 rowData.sid and rowData.sid <= 7 and 21000 or nil)
-      lines[#lines + 1] = "  " .. MUTED ..
-        "Cloth: one-time donations wool/silk/mageweave/runecloth 60 each = 150 rep; " ..
-        "then Additional Runecloth repeatable 20 = 50 rep (Raedon Duskstriker, Darnassus).|r"
-      lines[#lines + 1] = "  " .. PARCH ..
-        "Epic Nightsaber ~90g + epic riding ~900g at Honored discount = ~990g total " ..
-        "(mount only ~90g if riding already trained).|r"
+      d:Note(MUTED .. "Cloth: one-time donations wool/silk/mageweave/runecloth 60 each = 150 rep; then Additional Runecloth repeatable 20 = 50 rep (Raedon Duskstriker, Darnassus).|r")
+      d:Table(PARCH .. "Epic Nightsaber + riding|r",
+        GOLD .. "~990g|r " .. MUTED .. "(mount ~90g if riding trained)|r", 210)
     end
-    -- Mob farms
     if fac.mobs and #fac.mobs > 0 then
-      lines[#lines + 1] = GOLD .. "Mob farms (rep/kill, cap = rep stops at):|r"
+      d:Section("Mob farms")
       local curRank = rowData.sid and (rowData.sid - 1) or 3
-      local shown = 0
-      for _, m in ipairs(fac.mobs) do
-        if shown >= 6 then break end
-        shown = shown + 1
+      local limit = DetailLimit(d.key .. ":mobs", #fac.mobs, 6)
+      for i = 1, limit do
+        local m = fac.mobs[i]
         local kph, overlap = RepKph(m, rowData.charLevel)
         local capped = curRank >= (m.cap or 7)
         local goldNote = ""
@@ -3703,45 +3879,41 @@ local function BuildRepRow(parent, rowData, rank, y)
           local gph = FarmValue and FarmValue(overlap) or overlap.gph
           goldNote = string.format(" · ~%.0fg/hr", gph or 0)
         end
-        lines[#lines + 1] = string.format(
-          "  %s%s|r %s(lvl %d-%d, %s%s) +%d rep/kill to %s · ~%d rep/hr%s%s|r",
+        local left = string.format("%s%s|r %s(lvl %d-%d, %s%s)|r\n%s+%d rep/kill to %s%s|r",
           capped and MUTED or PARCH, m.name, MUTED, m.lo, m.hi, m.zone,
-          m.dungeon and ", dungeon" or "", m.rep,
+          m.dungeon and ", dungeon" or "", MUTED, m.rep,
           STANDING_NAMES[(m.cap or 7) + 1] or "Exalted",
-          m.rep * kph, goldNote, capped and " [capped out]" or "")
+          capped and " [capped out]" or "")
+        d:Table(left, string.format("%s~%d rep/hr|r%s%s|r",
+          capped and MUTED or GOLD, m.rep * kph, MUTED, goldNote), 150)
       end
+      d:ShowAll(#fac.mobs, limit, "mob farms", d.key .. ":mobs")
     end
-    -- Quests remaining, sorted per setting, rep prominent
     if #rowData.questsLeft > 0 then
       local qsort = (db.settings and db.settings.repQuestSort) or "rep"
-      lines[#lines + 1] = GOLD .. "Quests left (" .. #rowData.questsLeft ..
-        ", " .. rowData.questRepLeft .. " rep, sorted by " .. qsort .. "):|r"
-      local shown = 0
-      for _, q in ipairs(SortRepQuests(rowData.questsLeft)) do
-        if shown >= 12 then
-          lines[#lines + 1] = MUTED .. "  …and " ..
-            (#rowData.questsLeft - shown) .. " more|r"
-          break
-        end
-        shown = shown + 1
-        local line = string.format("  %s+%d rep|r %s%s|r %s(lvl %d%s%s)|r",
-          GOLD, q.rep or 0, PARCH, q.name, MUTED, q.questLevel or 0,
+      d:Section("Quests left (" .. #rowData.questsLeft .. ", " ..
+        rowData.questRepLeft .. " rep · sorted by " .. qsort .. ")")
+      local sorted = SortRepQuests(rowData.questsLeft)
+      local limit = DetailLimit(d.key, #sorted, 10)
+      for i = 1, limit do
+        local q = sorted[i]
+        local left = string.format("%s%s|r %s(lvl %d%s%s)|r",
+          PARCH, q.name, MUTED, q.questLevel or 0,
           q.zone and (", " .. q.zone) or "",
           q.cloth and (", one-time cloth") or "")
         if q.pickup then
-          line = line .. string.format("\n      %sPickup: %s%s|r", MUTED,
+          left = left .. string.format("\n%sPickup: %s%s|r", MUTED,
             q.pickup, q.pickupZone and (" · " .. q.pickupZone) or "")
         end
-        lines[#lines + 1] = line
+        d:Table(left, GOLD .. "+" .. (q.rep or 0) .. " rep|r", 100)
       end
+      d:ShowAll(#sorted, limit, "quests")
     end
-    -- Turn-ins with cost per 100 rep
     if fac.turnins and #fac.turnins > 0 then
-      lines[#lines + 1] = GOLD .. "Repeatable turn-ins:|r"
-      local shown = 0
-      for _, q in ipairs(fac.turnins) do
-        if shown >= 8 then break end
-        shown = shown + 1
+      d:Section("Repeatable turn-ins")
+      local limit = DetailLimit(d.key .. ":turnins", #fac.turnins, 8)
+      for i = 1, limit do
+        local q = fac.turnins[i]
         local itemsText = ""
         if q.items then
           local parts = {}
@@ -3751,33 +3923,21 @@ local function BuildRepRow(parent, rowData, rank, y)
           itemsText = table.concat(parts, " + ")
         end
         local cost = TurninCost(q)
-        local costText = ""
+        local right = GOLD .. "+" .. (q.rep or 0) .. " rep|r"
         if cost and q.rep and q.rep > 0 then
-          costText = string.format(" · %s per turn-in, %s/100 rep",
-                                   Money(cost), Money(cost / q.rep * 100))
+          right = right .. string.format("\n%s%s/turn-in|r\n%s%s/100 rep|r",
+            PARCH, Money(cost), MUTED, Money(cost / q.rep * 100))
         elseif q.items and #q.items > 0 then
-          costText = " · price unknown (scan AH)"
+          right = right .. "\n" .. MUTED .. "price unknown (scan AH)|r"
         end
-        lines[#lines + 1] = string.format(
-          "  %s+%d rep|r %s%s|r %s%s%s|r",
-          GOLD, q.rep or 0, PARCH, q.name, MUTED,
-          itemsText ~= "" and (" — " .. itemsText) or "", costText)
+        d:Table(PARCH .. q.name .. "|r" ..
+          (itemsText ~= "" and ("\n" .. MUTED .. itemsText .. "|r") or ""),
+          right, 150)
       end
+      d:ShowAll(#fac.turnins, limit, "turn-ins", d.key .. ":turnins")
     end
-    lines[#lines + 1] = MUTED ..
-      "Rep values classic-baseline estimates; Forever may retune.|r"
-    local body = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    body:SetPoint("TOPLEFT", 14, -28)
-    body:SetWidth(472)
-    body:SetJustifyH("LEFT")
-    body:SetWordWrap(true)
-    body:SetText(table.concat(lines, "\n"))
-    local bodyH = #lines * 14
-    if body.GetStringHeight then
-      local sh = Safe(body.GetStringHeight, body)
-      if sh and sh > bodyH then bodyH = sh end
-    end
-    height = 28 + bodyH + 34
+    d:Note(MUTED .. "Rep values classic-baseline estimates; Forever may retune.|r")
+    height = d:Finish(38)
     local anchor = nil
     if rowData.bestMob and rowData.bestMob.coords
        and #rowData.bestMob.coords > 0 then
@@ -3835,21 +3995,24 @@ end
 
 local function SettingsTextBlock(parent, y, title, lines)
   local row = CreateFrame("Frame", nil, parent)
-  row:SetSize(500, 10)
+  local width = PanelContentWidth()
+  row:SetSize(width, 10)
   row:SetPoint("TOPLEFT", 0, y)
   local head = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  DetailFont(head, 13)
   head:SetPoint("TOPLEFT", 10, -4)
   head:SetText(GOLD .. title .. "|r")
   local body = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  body:SetPoint("TOPLEFT", 10, -24)
-  body:SetWidth(472)
+  DetailFont(body, 12)
+  body:SetPoint("TOPLEFT", 10, -26)
+  body:SetWidth(width - 20)
   body:SetJustifyH("LEFT")
   body:SetWordWrap(true)
   body:SetText(table.concat(lines, "\n"))
-  local h = 28 + #lines * 14
+  local h = 30 + #lines * 17
   if body.GetStringHeight then
     local sh = Safe(body.GetStringHeight, body)
-    if sh and sh + 28 > h then h = sh + 28 end
+    if sh and sh + 30 > h then h = sh + 30 end
   end
   row:SetHeight(h)
   return row, h
@@ -3901,16 +4064,18 @@ local function BuildSettingsRows(child)
   }
   for _, g in ipairs(groups) do
     local row = CreateFrame("Frame", nil, child)
-    local gh = 26 + math.ceil(#g[2] / 2) * 24
-    row:SetSize(500, gh)
+    local gh = 30 + math.ceil(#g[2] / 2) * 26
+    local width = PanelContentWidth()
+    row:SetSize(width, gh)
     row:SetPoint("TOPLEFT", 0, y)
     local head = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    DetailFont(head, 13)
     head:SetPoint("TOPLEFT", 10, -4)
     head:SetText(GOLD .. g[1] .. "|r")
     for i, sd in ipairs(g[2]) do
       local col = (i - 1) % 2
       local line = math.floor((i - 1) / 2)
-      SettingCheck(row, 10 + col * 250, -26 - line * 24, sd[1], sd[2])
+      SettingCheck(row, 10 + col * math.floor((width - 20) / 2), -30 - line * 26, sd[1], sd[2])
     end
     rows[#rows + 1] = row; y = y - gh - 6
   end
@@ -3931,7 +4096,7 @@ local function BuildSettingsRows(child)
   r, h = SettingsTextBlock(child, y, "Prices & data", priceLines)
   rows[#rows + 1] = r; y = y - h - 6
 
-  local version = "0.9.2"
+  local version = "0.9.3"
   if GetAddOnMetadata then
     version = Safe(GetAddOnMetadata, ADDON, "Version") or version
   end
@@ -3947,7 +4112,8 @@ local function BuildSettingsRows(child)
     MUTED .. "/ffarm pins [off|force|debug|size]|r" .. PARCH ..
       " · " .. MUTED .. "/ffarm nav [off|lock|scale]|r",
     MUTED .. "/ffarm minimap [show|hide|reset]|r" .. PARCH ..
-      " minimap button · drag it around the minimap|r",
+      " minimap button · " .. MUTED .. "/ffarm size reset|r" ..
+      PARCH .. " panel size (drag corner)|r",
     MUTED .. "/ffarm prices [auto|auctionator|ahledger|debug]|r" ..
       PARCH .. " · " .. MUTED .. "/ffarm opts marker|mark|pet|r",
     MUTED .. "ForeverFarm v" .. version ..
@@ -3987,6 +4153,7 @@ RefreshPanel = function()
   end
 
   local child = panel.scrollChild
+  if child then child:SetWidth(PanelContentWidth()) end
   for _, r in ipairs(panel.rows or {}) do r:Hide(); r:SetParent(nil) end
   panel.rows = {}
   local farms = {}
@@ -4050,7 +4217,17 @@ end
 
 local function CreatePanel()
   local f = CreateFrame("Frame", "ForeverFarmPanel", UIParent, "BackdropTemplate")
-  f:SetSize(560, 560)
+  local savedW = db and db.settings and db.settings.panelWidth or 560
+  local savedH = db and db.settings and db.settings.panelHeight or 560
+  savedW = math.max(540, math.min(900, savedW))
+  savedH = math.max(420, math.min(900, savedH))
+  f:SetSize(savedW, savedH)
+  if f.SetResizable then Safe(f.SetResizable, f, true) end
+  if f.SetResizeBounds then Safe(f.SetResizeBounds, f, 540, 420, 900, 900)
+  elseif f.SetMinResize then
+    Safe(f.SetMinResize, f, 540, 420)
+    if f.SetMaxResize then Safe(f.SetMaxResize, f, 900, 900) end
+  end
   f:SetPoint("CENTER")
   f:SetMovable(true); f:EnableMouse(true); f:RegisterForDrag("LeftButton")
   f:SetScript("OnDragStart", function(self) self:StartMoving() end)
@@ -4111,7 +4288,7 @@ local function CreatePanel()
   end
   local function ControlFrame(tab)
     local fr = CreateFrame("Frame", nil, f)
-    fr:SetSize(528, 58)
+    fr:SetSize(math.max(508, (f:GetWidth() or 560) - 32), 58)
     fr:SetPoint("TOPLEFT", 16, -86)
     f.controlFrames[tab] = fr
     return fr
@@ -4361,9 +4538,86 @@ local function CreatePanel()
   scroll:SetPoint("TOPLEFT", 16, -168)
   scroll:SetPoint("BOTTOMRIGHT", -36, 16)
   local child = CreateFrame("Frame", nil, scroll)
-  child:SetSize(500, 400)
+  child:SetSize(PanelContentWidth(), 400)
   scroll:SetScrollChild(child)
   f.scrollChild = child
+  f.scroll = scroll
+
+  -- v0.9.3 resizable panel: drag bottom-right corner; size is
+  -- persisted and the list/controls reflow to the new width.
+  local function LayoutPanel()
+    local w = f:GetWidth() or 560
+    local tabW = math.floor((w - 32 - 16) / 5)
+    local x = 16
+    for _, tab in ipairs(tabs) do
+      local b = f.tabBtns[tab]
+      if b then
+        b:SetWidth(tabW)
+        b:ClearAllPoints(); b:SetPoint("TOPLEFT", x, -56)
+      end
+      x = x + tabW + 4
+    end
+    for _, fr in pairs(f.controlFrames or {}) do
+      fr:SetWidth(math.max(508, w - 32))
+    end
+    if f.scrollChild then f.scrollChild:SetWidth(PanelContentWidth()) end
+    if f.search then
+      f.search:SetWidth(math.max(140, math.min(240, w * 0.32)))
+    end
+  end
+  f.LayoutPanel = LayoutPanel
+  local grip = CreateFrame("Button", nil, f)
+  grip:SetSize(20, 20); grip:SetPoint("BOTTOMRIGHT", -3, 3)
+  grip:SetFrameStrata("DIALOG")
+  if grip.SetFrameLevel then
+    Safe(grip.SetFrameLevel, grip, (f:GetFrameLevel() or 0) + 20)
+  end
+  local gripTex = grip:CreateTexture(nil, "OVERLAY")
+  gripTex:SetAllPoints()
+  gripTex:SetTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
+  grip:SetScript("OnEnter", function(self)
+    if GameTooltip then
+      GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+      GameTooltip:AddLine(GOLD .. "Drag to resize|r")
+      GameTooltip:AddLine("/ffarm size reset restores 560x560", 0.9, 0.86, 0.75)
+      GameTooltip:Show()
+    end
+  end)
+  grip:SetScript("OnLeave", function()
+    if GameTooltip then GameTooltip:Hide() end
+  end)
+  grip:SetScript("OnMouseDown", function()
+    f._sizing = true
+    Safe(f.StartSizing, f, "BOTTOMRIGHT")
+  end)
+  grip:SetScript("OnMouseUp", function()
+    if not f._sizing then return end
+    f._sizing = false
+    Safe(f.StopMovingOrSizing, f)
+    if db and db.settings then
+      db.settings.panelWidth = math.floor(f:GetWidth() or 560)
+      db.settings.panelHeight = math.floor(f:GetHeight() or 560)
+    end
+    LayoutPanel()
+    RefreshPanel()
+  end)
+  f.resizeGrip = grip
+  f:SetScript("OnSizeChanged", function(self, w, h)
+    LayoutPanel()
+    local now = (GetTime and GetTime()) or 0
+    if self:IsShown() and now - (self._resizeRefreshAt or 0) > 0.15 then
+      self._resizeRefreshAt = now
+      RefreshPanel()
+    end
+    if C_Timer and C_Timer.After then
+      self._resizeToken = (self._resizeToken or 0) + 1
+      local token = self._resizeToken
+      C_Timer.After(0.25, function()
+        if f._resizeToken == token and f:IsShown() then RefreshPanel() end
+      end)
+    end
+  end)
+  LayoutPanel()
 
   f:Hide()
   return f
@@ -4528,7 +4782,8 @@ local function OnEventHandler(_, event, ...)
                        questHideDone = true, profFreqMin = 0, profFilter = "All",
                        repSort = "closest", repQuestSort = "rep", repGold = true,
                        panelTab = "farms", farmKind = "all",
-                       minimapButton = true, minimapAngle = 215 }
+                       minimapButton = true, minimapAngle = 215,
+                       panelWidth = 560, panelHeight = 560, hudScale = 1 }
     for k, v in pairs(defaults) do
       if db.settings[k] == nil then db.settings[k] = v end
     end
@@ -4572,7 +4827,7 @@ local function OnEventHandler(_, event, ...)
             function() pcall(RefreshPins, false) end)
     end
     if db.currentMob then pcall(ApplyMacro, db.currentMob) end
-    Print("v0.9.2 loaded. /ffarm for the panel (Farms/Quests/Reps/Profs/Settings), /ffarm help for commands.")
+    Print("v0.9.3 loaded. /ffarm for the panel (Farms/Quests/Reps/Profs/Settings), /ffarm help for commands.")
 
   elseif event == "BANKFRAME_OPENED" then
     pcall(ScanBank)
@@ -4894,6 +5149,33 @@ local function ForeverFarmSlashHandler(input)
     else
       Print("Usage: /ffarm minimap [show|hide|reset]")
     end
+  elseif cmd == "size" then
+    local sub = rest:lower():gsub("%s+", "")
+    if not panel then panel = CreatePanel() end
+    if sub == "reset" or sub == "" and false then
+      db.settings.panelWidth, db.settings.panelHeight = 560, 560
+      db.settings.hudScale = 1
+      panel:SetSize(560, 560)
+      if panel.LayoutPanel then panel.LayoutPanel() end
+      if hud then Safe(hud.SetScale, hud, 1) end
+      panel:Show(); RefreshPanel()
+      Print("Panel size reset to 560x560, HUD scale reset.")
+    else
+      local w, h = sub:match("^(%d+)x(%d+)$")
+      if w then
+        w = math.max(540, math.min(900, tonumber(w)))
+        h = math.max(420, math.min(900, tonumber(h)))
+        db.settings.panelWidth, db.settings.panelHeight = w, h
+        panel:SetSize(w, h)
+        if panel.LayoutPanel then panel.LayoutPanel() end
+        panel:Show(); RefreshPanel()
+        Print("Panel size set to " .. w .. "x" .. h .. ".")
+      else
+        Print("Panel is " .. math.floor(panel:GetWidth() or 560) .. "x" ..
+          math.floor(panel:GetHeight() or 560) ..
+          ". Drag bottom-right corner, /ffarm size reset, or /ffarm size 700x650.")
+      end
+    end
   elseif cmd == "clear" then
     ClearMap()
   elseif cmd == "start" then
@@ -4929,6 +5211,7 @@ local function ForeverFarmSlashHandler(input)
     Print("  /ffarm macro <mob> / target / button / hud / clear / classdebug / pins [off|force|debug|size small|medium|large]")
     Print("  /ffarm start [name] / stop / status / prices [auto|auctionator|ahledger] / opts marker|mark|pet")
     Print("  /ffarm minimap [show|hide|reset] — minimap button (drag to move)")
+    Print("  /ffarm size [reset|700x650] — resizable panel (drag bottom-right corner)")
     Print("Data saves to SavedVariables on logout/reload.")
   end
 end

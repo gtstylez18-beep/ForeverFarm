@@ -1,10 +1,27 @@
-# ForeverFarm v0.9.2 — Install & Test
+# ForeverFarm v0.9.3 — Install & Test
 
 Commands: `/ffarm` (or `/foreverfarm`).
 
 Free, visible code, official APIs only, no automation: every protected
 action needs your click. See the repository README for features, price
 sources (Auctionator/AHledger), and ToS-safe design notes.
+
+## v0.9.3 readability + resizable window
+- Expanded rows on Farms / Quests / Reps / Profs are no longer a wall
+  of text: gold section headers (Summary / Quests / Turn-ins / Mob
+  farms / Drops / Materials / Value stack), short bullets, and table
+  rows with the value (rep, XP, gold, cost) right-aligned. Zebra
+  bands separate table rows; headers 13, body 12, secondary 11.
+- Long lists show the top 10 first (quests, drops, materials) with a
+  **Show all** button; pickup locations stay muted on the quest line.
+- **Resizable panel:** drag the bottom-right corner (540x420 to
+  900x900); size persists in SavedVariables and the list reflows.
+  `/ffarm size reset` restores 560x560; `/ffarm size 700x650` sets a
+  size directly. The session HUD also scales by dragging its
+  bottom-right corner (persisted; reset with `/ffarm size reset`).
+- Retest: replace folder, `/reload` (chat says v0.9.3), expand
+  Reps > Darnassus, drag the panel bigger, `/reload` again and
+  confirm the size stuck.
 
 ## v0.9.2 unknown-event load fix
 - Real-client error `Attempt to register unknown event
