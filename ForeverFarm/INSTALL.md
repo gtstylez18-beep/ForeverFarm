@@ -1,4 +1,4 @@
-# ForeverFarm v0.8.0 — Install & Test
+# ForeverFarm v0.9.0 — Install & Test
 
 Commands: `/ffarm` (or `/foreverfarm`).
 
@@ -6,7 +6,42 @@ Free, visible code, official APIs only, no automation: every protected
 action needs your click. See the repository README for features, price
 sources (Auctionator/AHledger), and ToS-safe design notes.
 
-## Professions (v0.8.0)
+## Panel tabs + dropdowns (v0.9.0)
+
+Single window, five tabs across the top: **Farms | Quests | Reps |
+Profs | Settings** (gold = active). The panel remembers your last
+tab; `/ffarm` reopens it, `/ffarm farms|quests|reps|profs|settings`
+opens a specific tab. Crowded filter-button rows are now dropdown
+lists; checkboxes are only true on/off toggles. Header keeps title,
+price status line, **Clear map** and close on every tab.
+
+Where every old control went:
+
+| Old control | Now |
+|---|---|
+| All/Open/Dungeon/Mining/Herbalism/Skinning/Rotation buttons | Farms tab **Type** dropdown (Best for me/Open world/Dungeon/Mining/Herbalism/Skinning/Rotation) |
+| Shuffle | Farms tab, next to Type |
+| Session 15/30/60/120 buttons | Farms tab **Session** dropdown |
+| Search box | Farms/Quests/Reps/Profs tabs, right of controls |
+| My lvl only / Hide done checkboxes | Quests tab checkboxes |
+| Quest sort (was Reps button) | Quests + Reps **Quest sort** dropdowns |
+| Reps Sort / Gold+Rep buttons | Reps **Sort** dropdown + **Gold+Rep** checkbox |
+| Profs Craft/Buy, Freq, Prof buttons | Profs **List / Freq / Prof** dropdowns |
+| Prices Auto/Auctionator/AHledger buttons + ages | Settings **Prices** dropdown (each option shows dataset age) + **Refresh prices** |
+| Pin size cycle button | Settings **Pin size** dropdown |
+| Skull/Pet atk/Hunter's Mark/Skinning value/Stack nodes/Other classes | Settings checkboxes (Other classes also on Farms tab) |
+| Pins/Node dots/Nav arrow/Use TomTom/Lock arrow | Settings checkboxes |
+| HUD in session/Combat log | Settings checkboxes |
+| Character/professions/gold | Settings character summary (+ epic-riding fund %) |
+| Help/commands, version, price ages | Settings tab, bottom sections |
+
+Dropdowns are a custom button+menu frame (no UIDropDownMenu), so
+they behave the same across Forever client builds. Retest: replace
+folder, `/reload` (chat says v0.9.0), click each tab, open each
+dropdown and pick an option, confirm the list re-ranks/filters and
+the panel reopens on your last tab.
+
+## Professions (v0.7.0)
 
 Panel **Profs** filter (or `/ffarm profs [buy|craft]`), two lists:
 

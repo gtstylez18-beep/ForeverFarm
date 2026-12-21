@@ -1,4 +1,4 @@
--- ForeverFarm v0.8.0 — ranked farming
+-- ForeverFarm v0.9.0 — ranked farming
 -- companion addon for WoW Forever .
 -- Dashboard = brain (prices, rankings). This addon = hands + eyes:
 --   * character auto-read (class/professions/recipes/stats/gear/gold/bags/rep)
@@ -24,6 +24,8 @@ local pendingMacro = nil      -- mob name queued until out of combat
 local selectedFarm = nil
 local expandedName = nil
 local filterKind = "all"
+local panelTab = "farms"  -- farms|quests|reps|profs|settings (v0.9.0 tabs)
+local farmKind = "all"    -- Farms tab type filter
 local searchText = ""
 local pinFrames = {}
 local routeFrames = {}   -- route line segments + waypoint markers + node dots
@@ -297,6 +299,51 @@ local function GoldButton(parent, text, w, h)
   b:SetSize(w or 90, h or 22)
   b:SetText(text)
   return b
+end
+
+-- v0.9.0 custom dropdown (button + simple menu frame). Avoids
+-- UIDropDownMenu version/taint differences across Forever builds;
+-- pcall-guarded styling, works as a plain button menu everywhere.
+local function MakeDropdown(parent, x, y, w, labelFn, optionsFn, onSelect)
+  local btn = GoldButton(parent, "", w, 24)
+  btn:SetPoint("TOPLEFT", x, y)
+  local menu = CreateFrame("Frame", nil, parent, "BackdropTemplate")
+  menu:SetWidth(w)
+  menu:SetPoint("TOPLEFT", btn, "BOTTOMLEFT", 0, -2)
+  menu:SetFrameStrata("DIALOG")
+  if menu.SetFrameLevel then Safe(menu.SetFrameLevel, menu, 200) end
+  StyleFrame(menu)
+  menu:Hide()
+  menu.optionBtns = {}
+  btn.menu = menu
+  btn.UpdateLabel = function()
+    local ok, txt = pcall(labelFn)
+    btn:SetText((ok and txt or "Select") .. "  v")
+  end
+  btn:SetScript("OnClick", function()
+    if menu:IsShown() then menu:Hide(); return end
+    for _, b in ipairs(menu.optionBtns or {}) do
+      b:Hide(); b:SetParent(nil)
+    end
+    menu.optionBtns = {}
+    local ok, opts = pcall(optionsFn)
+    if not ok or type(opts) ~= "table" then opts = {} end
+    for i, opt in ipairs(opts) do
+      local ob = GoldButton(menu, opt.label, w - 12, 22)
+      ob:SetPoint("TOPLEFT", 6, -6 - (i - 1) * 24)
+      local value = opt.value
+      ob:SetScript("OnClick", function()
+        menu:Hide()
+        onSelect(value)
+        btn.UpdateLabel()
+      end)
+      menu.optionBtns[#menu.optionBtns + 1] = ob
+    end
+    menu:SetHeight(12 + #opts * 24)
+    menu:Show()
+  end)
+  btn.UpdateLabel()
+  return btn
 end
 
 local function CreateTargetButton()
@@ -2443,6 +2490,20 @@ end
 
 local RefreshPanel  -- forward
 
+-- v0.9.0 tab state: panelTab is the visible tab; filterKind stays
+-- the list kind the row builders expect (farm type on Farms tab).
+local function SetPanelTab(tab)
+  local valid = { farms = true, quests = true, reps = true,
+                  profs = true, settings = true }
+  if not valid[tab] then tab = "farms" end
+  panelTab = tab
+  if db and db.settings then db.settings.panelTab = tab end
+  if tab == "farms" then filterKind = farmKind
+  elseif tab == "settings" then filterKind = "settings"
+  else filterKind = tab end
+  if panel and panel:IsShown() then RefreshPanel() end
+end
+
 local function BuildRow(parent, farm, rank, y)
   local expanded = expandedName == farm.name
   local row = CreateFrame("Button", nil, parent, "BackdropTemplate")
@@ -2769,6 +2830,8 @@ local function BuildQuestRow(parent, rowData, rank, y)
       if a.done ~= b.done then return not a.done end
       if dqSort == "level" then
         return (a.q.questLevel or 0) < (b.q.questLevel or 0)
+      elseif dqSort == "zone" then
+        return (a.q.pickupZone or "") < (b.q.pickupZone or "")
       end
       -- "rep" sort = XP/gold rewarded descending here
       return (a.xpNow or 0) > (b.xpNow or 0)
@@ -3323,45 +3386,7 @@ local function BuildProfRow(parent, rowData, rank, y)
   return row, height
 end
 
-local function BuildProfControls(parent, y)
-  local row = CreateFrame("Frame", nil, parent)
-  row:SetSize(500, 30)
-  row:SetPoint("TOPLEFT", 0, y)
-  local function btn(text, x, w, fn)
-    local b = GoldButton(row, text, w, 24)
-    b:SetPoint("TOPLEFT", x, -3)
-    b:SetScript("OnClick", fn)
-    return b
-  end
-  btn(profView == "craft" and "[Craft with my mats]" or "Craft with my mats",
-      0, 150, function() profView = "craft"; RefreshPanel() end)
-  btn(profView == "buy" and "[Buy recipes]" or "Buy recipes",
-      154, 110, function() profView = "buy"; RefreshPanel() end)
-  local freqMin = (db.settings and db.settings.profFreqMin) or 0
-  btn("Freq: " .. (freqMin == 0 and "Any" or (freqMin .. "+ listed")),
-      268, 118, function()
-        local nxt = 0
-        for i, v in ipairs(FREQ_STEPS) do
-          if v == freqMin then nxt = FREQ_STEPS[i + 1] or 0 end
-        end
-        db.settings.profFreqMin = nxt
-        RefreshPanel()
-      end)
-  local profFilter = (db.settings and db.settings.profFilter) or "All"
-  btn("Prof: " .. profFilter, 390, 110, function()
-    local names = { "All" }
-    for name in pairs(CharProfessions()) do names[#names + 1] = name end
-    table.sort(names)
-    local nxt = "All"
-    for i, n in ipairs(names) do
-      if n == profFilter then nxt = names[i + 1] or "All" end
-    end
-    db.settings.profFilter = nxt
-    RefreshPanel()
-  end)
-  return row, 34
-end
-
+-- (Profs controls live in CreatePanel tab controls, v0.9.0)
 
 ----------------------------------------------------------------------
 -- v0.8.0 reputation guide: which mobs to farm / quests to do /
@@ -3753,50 +3778,194 @@ local function BuildRepRow(parent, rowData, rank, y)
   return row, height
 end
 
-local function BuildRepControls(parent, y)
-  local row = CreateFrame("Frame", nil, parent)
-  row:SetSize(500, 30)
-  row:SetPoint("TOPLEFT", 0, y)
-  local function btn(text, x, w, fn)
-    local b = GoldButton(row, text, w, 24)
-    b:SetPoint("TOPLEFT", x, -3)
-    b:SetScript("OnClick", fn)
-    return b
-  end
-  local sortMode = (db.settings and db.settings.repSort) or "closest"
-  btn("Sort: " .. (sortMode == "closest" and "Closest" or "Name"),
-      0, 110, function()
-        db.settings.repSort = sortMode == "closest" and "name" or "closest"
-        RefreshPanel()
-      end)
-  local qsort = (db.settings and db.settings.repQuestSort) or "rep"
-  local qlabel = qsort == "rep" and "Rep" or (qsort == "level" and "Level" or "Zone")
-  btn("Quest sort: " .. qlabel, 114, 140, function()
-    local order = { rep = "level", level = "zone", zone = "rep" }
-    db.settings.repQuestSort = order[qsort] or "rep"
-    RefreshPanel()
+
+-- v0.9.0 Settings tab content (built into the scroll list):
+-- character summary, grouped checkboxes, price ages, help.
+local function SettingCheck(parent, x, y, key, label)
+  local cb = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
+  cb:SetSize(22, 22)
+  cb:SetPoint("TOPLEFT", x, y)
+  cb:SetChecked(db.settings[key] and true or false)
+  cb:SetScript("OnClick", function(self)
+    db.settings[key] = self:GetChecked() and true or false
+    if key == "routeNodes" then RefreshPins(false) end
+    if key == "skinning" or key == "stackNodes"
+       or key == "showOtherClasses" or key == "questMyLevel"
+       or key == "questHideDone" then RefreshPanel() end
+    if (key == "navArrow" or key == "useTomTom")
+       and navDest and navDest.farm then SetNavTarget(navDest.farm) end
+    if panel and panel.fixedChecks then
+      for _, e in ipairs(panel.fixedChecks) do
+        if e.key == key then e.cb:SetChecked(db.settings[key]) end
+      end
+    end
   end)
-  local goldOn = db.settings and db.settings.repGold
-  btn(goldOn and "[Gold+Rep]" or "Gold+Rep", 258, 110, function()
-    db.settings.repGold = not goldOn
-    RefreshPanel()
-  end)
-  return row, 34
+  local lbl = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  lbl:SetPoint("LEFT", cb, "RIGHT", 0, 0)
+  lbl:SetText(PARCH .. label .. "|r")
+  return cb
 end
 
+local function SettingsTextBlock(parent, y, title, lines)
+  local row = CreateFrame("Frame", nil, parent)
+  row:SetSize(500, 10)
+  row:SetPoint("TOPLEFT", 0, y)
+  local head = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  head:SetPoint("TOPLEFT", 10, -4)
+  head:SetText(GOLD .. title .. "|r")
+  local body = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  body:SetPoint("TOPLEFT", 10, -24)
+  body:SetWidth(472)
+  body:SetJustifyH("LEFT")
+  body:SetWordWrap(true)
+  body:SetText(table.concat(lines, "\n"))
+  local h = 28 + #lines * 14
+  if body.GetStringHeight then
+    local sh = Safe(body.GetStringHeight, body)
+    if sh and sh + 28 > h then h = sh + 28 end
+  end
+  row:SetHeight(h)
+  return row, h
+end
+
+local function BuildSettingsRows(child)
+  local rows, y = {}, 0
+  local c = (db and db.character) or {}
+  local gold = Safe(GetMoney) or c.goldCopper or 0
+  local profs = {}
+  for _, p in ipairs(c.professions or {}) do
+    if p.name then
+      profs[#profs + 1] = p.name ..
+        (p.skill and (" " .. p.skill) or "")
+    end
+  end
+  local mountPct = math.min(100, math.floor(gold / 9000000 * 100))
+  local charLines = {
+    PARCH .. (c.name or Safe(UnitName, "player") or "?") .. "|r" ..
+      MUTED .. " · lvl " .. (c.level or Safe(UnitLevel, "player") or "?") ..
+      " " .. (c.race or "") .. " " .. (c.class or "") ..
+      (c.guild and (" · <" .. c.guild .. ">") or "") .. "|r",
+    MUTED .. "Professions: |r" .. PARCH ..
+      (#profs > 0 and table.concat(profs, ", ") or "none scanned") .. "|r",
+    MUTED .. "Gold: |r" .. GOLD .. Money(gold) .. "|r" ..
+      MUTED .. " · epic riding fund " .. mountPct ..
+      "% of 900g" .. (gold >= 9000000 and " (affordable)" or
+      " (" .. Money(9000000 - gold) .. " to go)") .. "|r",
+    MUTED .. "Hearth: " .. (c.bindLocation or "unknown") ..
+      " · scan: /ffarm scan|r",
+  }
+  local r, h = SettingsTextBlock(child, y, "Character", charLines)
+  rows[#rows + 1] = r; y = y - h - 6
+
+  local groups = {
+    { "Farming & macro", {
+      { "marker", "Skull marker" }, { "pet", "Pet attack" },
+      { "mark", "Hunter's Mark" }, { "skinning", "Skinning value" },
+      { "stackNodes", "Stack nodes" },
+      { "showOtherClasses", "Other classes" } } },
+    { "Map & navigation", {
+      { "pins", "Map pins" }, { "routeNodes", "Node dots" },
+      { "navArrow", "Nav arrow" }, { "useTomTom", "Use TomTom" },
+      { "navLock", "Lock arrow" } } },
+    { "Session & display", {
+      { "hudSessionOnly", "HUD only in session" },
+      { "combatLog", "Combat log" } } },
+  }
+  for _, g in ipairs(groups) do
+    local row = CreateFrame("Frame", nil, child)
+    local gh = 26 + math.ceil(#g[2] / 2) * 24
+    row:SetSize(500, gh)
+    row:SetPoint("TOPLEFT", 0, y)
+    local head = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    head:SetPoint("TOPLEFT", 10, -4)
+    head:SetText(GOLD .. g[1] .. "|r")
+    for i, sd in ipairs(g[2]) do
+      local col = (i - 1) % 2
+      local line = math.floor((i - 1) / 2)
+      SettingCheck(row, 10 + col * 250, -26 - line * 24, sd[1], sd[2])
+    end
+    rows[#rows + 1] = row; y = y - gh - 6
+  end
+
+  local priceLines = {}
+  if ForeverFarmPrices and ForeverFarmPrices.Label then
+    priceLines[#priceLines + 1] = PARCH .. ForeverFarmPrices.Label() .. "|r"
+  end
+  if ForeverFarmPrices and ForeverFarmPrices.Ages then
+    for _, info in ipairs(ForeverFarmPrices.Ages()) do
+      priceLines[#priceLines + 1] = MUTED .. "  " .. info.label ..
+        ": " .. info.detail .. "|r"
+    end
+  end
+  priceLines[#priceLines + 1] = MUTED ..
+    "Scan at the AH with Auctionator/AHledger, close the AH, " ..
+    "prices reprice automatically. Auto = most recent scan.|r"
+  r, h = SettingsTextBlock(child, y, "Prices & data", priceLines)
+  rows[#rows + 1] = r; y = y - h - 6
+
+  local version = "0.9.0"
+  if GetAddOnMetadata then
+    version = Safe(GetAddOnMetadata, ADDON, "Version") or version
+  end
+  local helpLines = {
+    MUTED .. "/ffarm|r" .. PARCH .. " panel (last tab) · " ..
+      MUTED .. "/ffarm farms|quests|reps|profs|settings|r" ..
+      PARCH .. " open tab|r",
+    MUTED .. "/ffarm scan|r" .. PARCH .. " re-read character · " ..
+      MUTED .. "/ffarm macro <mob>|r" .. PARCH .. " target macro|r",
+    MUTED .. "/ffarm start|stop|status|r" .. PARCH ..
+      " session · " .. MUTED .. "/ffarm clear|r" .. PARCH ..
+      " clear map pins/route|r",
+    MUTED .. "/ffarm pins [off|force|debug|size]|r" .. PARCH ..
+      " · " .. MUTED .. "/ffarm nav [off|lock|scale]|r",
+    MUTED .. "/ffarm prices [auto|auctionator|ahledger|debug]|r" ..
+      PARCH .. " · " .. MUTED .. "/ffarm opts marker|mark|pet|r",
+    MUTED .. "ForeverFarm v" .. version ..
+      " · free, visible code, official APIs only, no automation.|r",
+  }
+  r, h = SettingsTextBlock(child, y, "Help & commands", helpLines)
+  rows[#rows + 1] = r; y = y - h - 6
+  return rows, y
+end
 
 RefreshPanel = function()
   if not panel then return end
+  -- Tab bar + per-tab control rows
+  if panel.tabBtns then
+    for tab, b in pairs(panel.tabBtns) do
+      local label = tab:sub(1, 1):upper() .. tab:sub(2)
+      b:SetText(panelTab == tab and ("[ " .. label .. " ]") or label)
+      local fs = b:GetFontString()
+      if fs and fs.SetTextColor then
+        if panelTab == tab then fs:SetTextColor(1, 0.82, 0)
+        else fs:SetTextColor(0.91, 0.86, 0.75) end
+      end
+    end
+  end
+  if panel.controlFrames then
+    for tab, fr in pairs(panel.controlFrames) do
+      if tab == panelTab then fr:Show() else fr:Hide() end
+    end
+  end
+  if panel.search then
+    if panelTab == "settings" then panel.search:Hide()
+    else panel.search:Show() end
+  end
+  for _, dd in ipairs(panel.dropdowns or {}) do dd.UpdateLabel() end
+  for _, e in ipairs(panel.fixedChecks or {}) do
+    e.cb:SetChecked(db.settings[e.key] and true or false)
+  end
+
   local child = panel.scrollChild
   for _, r in ipairs(panel.rows or {}) do r:Hide(); r:SetParent(nil) end
   panel.rows = {}
-  local farms = (filterKind == "quests" or filterKind == "profs" or filterKind == "reps")
-                and {} or FilteredFarms()
+  local farms = {}
   local y = 0
-  if filterKind == "profs" then
-    local ctrl, ch = BuildProfControls(child, y)
-    panel.rows[#panel.rows + 1] = ctrl
-    y = y - ch - 4
+  if panelTab == "settings" then
+    local srows
+    srows, y = BuildSettingsRows(child)
+    panel.rows = srows
+  elseif panelTab == "profs" then
     farms = profView == "buy" and BuyRecipeRows() or CraftWithMatsRows()
     for i, r in ipairs(farms) do
       if i > 60 then break end
@@ -3804,17 +3973,14 @@ RefreshPanel = function()
       panel.rows[#panel.rows + 1] = rowFrame
       y = y - h - 4
     end
-  elseif filterKind == "reps" then
-    local ctrl, ch = BuildRepControls(child, y)
-    panel.rows[#panel.rows + 1] = ctrl
-    y = y - ch - 4
+  elseif panelTab == "reps" then
     farms = RepRows()
     for i, r in ipairs(farms) do
       local rowFrame, h = BuildRepRow(child, r, i, y)
       panel.rows[#panel.rows + 1] = rowFrame
       y = y - h - 4
     end
-  elseif filterKind == "quests" then
+  elseif panelTab == "quests" then
     farms = DungeonQuestRows()
     for i, r in ipairs(farms) do
       local rowFrame, h = BuildQuestRow(child, r, i, y)
@@ -3822,6 +3988,7 @@ RefreshPanel = function()
       y = y - h - 4
     end
   else
+    farms = FilteredFarms()
     for i, f in ipairs(farms) do
       local rowFrame, h = BuildRow(child, f, i, y)
       panel.rows[#panel.rows + 1] = rowFrame
@@ -3829,40 +3996,19 @@ RefreshPanel = function()
     end
   end
   child:SetHeight(math.max(1, -y))
-  local mine = CharClass()
-  if panel.sessionBtns then
-    for mins, b in pairs(panel.sessionBtns) do
-      local sel = ((db.settings and db.settings.sessionMinutes) or 60) == mins
-      b:SetText(sel and ("[" .. mins .. "m]") or (mins .. "m"))
-    end
-  end
-  if panel.priceBtns and ForeverFarmPrices and ForeverFarmPrices.Ages then
-    -- Ages recomputed on every panel open/refresh.
-    local colors = { fresh = "|cff1eff00", ok = "|cffe8dcc0",
-                     stale = "|cffff8000", unknown = "|cff9d8f6f",
-                     none = "|cff666666" }
-    for _, info in ipairs(ForeverFarmPrices.Ages()) do
-      local b = panel.priceBtns[info.key]
-      if b then
-        local active = (db.settings.priceSource or "auto") == info.key
-        local nameColor = active and "|cffffd100" or "|cffe8dcc0"
-        b:SetText(nameColor .. (active and "[ " or "")
-                  .. info.label .. (active and " ]" or "") .. "|r\n"
-                  .. (colors[info.state] or colors.ok)
-                  .. info.detail .. "|r")
-      end
-    end
-  end
   if panel.priceSub and ForeverFarmPrices and ForeverFarmPrices.Label then
     panel.priceSub:SetText(MUTED .. ForeverFarmPrices.Label() .. "|r")
   end
-  panel.count:SetText(filterKind == "profs"
+  local mine = CharClass()
+  panel.count:SetText(panelTab == "settings"
+    and "Settings · character, prices, help"
+    or panelTab == "profs"
     and (#farms .. (profView == "buy"
       and " unlearned recipes worth buying · profit x frequency (listed qty proxy)"
       or " known recipes craftable from your mats · craft vs sell raw"))
-    or filterKind == "reps"
-    and (#farms .. " factions · Darnassus featured (Nightsaber) · sorted by closest to next standing")
-    or filterKind == "quests"
+    or panelTab == "reps"
+    and (#farms .. " factions · Darnassus featured (Nightsaber)")
+    or panelTab == "quests"
     and (#farms .. " dungeons with quests left · sorted by XP still available · all levels shown")
     or filterKind == "rotation"
     and ("Rotation trio - varied zone+type within ~15% of top; Shuffle for another")
@@ -3903,132 +4049,238 @@ local function CreatePanel()
   clearBtn:SetPoint("TOPRIGHT", -42, -12)
   clearBtn:SetScript("OnClick", function() ClearMap() end)
 
-  -- Filters
-  local kinds = { { "all", "All" }, { "open", "Open" },
-                  { "dungeon", "Dungeon" }, { "mining", "Mining" },
-                  { "herbalism", "Herbalism" }, { "skinning", "Skinning" },
-                  { "rotation", "Rotation" },
-                  { "quests", "Quests" }, { "profs", "Profs" }, { "reps", "Reps" } }
-  local x = 16
-  f.filterBtns = {}
-  for _, k in ipairs(kinds) do
-    local b = GoldButton(f, k[2], 46, 22)
-    b:SetPoint("TOPLEFT", x, -56)
-    local kind = k[1]
-    b:SetScript("OnClick", function() filterKind = kind; RefreshPanel() end)
-    f.filterBtns[kind] = b
-    x = x + 49
+  -- v0.9.0 tab bar: Farms | Quests | Reps | Profs | Settings.
+  -- Each tab owns one control row; dropdowns replace the old
+  -- crowded filter-button rows, checkboxes only for on/off.
+  local tabs = { "farms", "quests", "reps", "profs", "settings" }
+  f.tabBtns = {}
+  local tx = 16
+  for _, tab in ipairs(tabs) do
+    local w = tab == "settings" and 112 or 100
+    local b = GoldButton(f, tab, w, 24)
+    b:SetPoint("TOPLEFT", tx, -56)
+    local t = tab
+    b:SetScript("OnClick", function() SetPanelTab(t) end)
+    f.tabBtns[tab] = b
+    tx = tx + w + 4
   end
-  local shuffle = GoldButton(f, "Shuffle", 50, 22)
-  shuffle:SetPoint("TOPLEFT", x, -56)
-  shuffle:SetScript("OnClick", function()
-    db.rotationSeed = (db.rotationSeed or 1) + 1
-    filterKind = "rotation"; RefreshPanel()
-  end)
-  local search = CreateFrame("EditBox", nil, f, "InputBoxTemplate")
-  search:SetSize(120, 22)
-  search:SetPoint("TOPRIGHT", -16, -84)
-  search:SetAutoFocus(false)
-  search:SetScript("OnTextChanged", function(self)
-    searchText = (self:GetText() or ""):lower()
-    RefreshPanel()
-  end)
-  search:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
 
-  -- Settings row
-  local settingsDef = {
-    { "marker", "Skull" }, { "pet", "Pet atk" }, { "mark", "Hunter's Mark" },
-    { "combatLog", "Combat log" }, { "pins", "Pins" }, { "routeNodes", "Node dots" }, { "hudSessionOnly", "HUD in session" },
-    { "skinning", "Skinning value" }, { "stackNodes", "Stack nodes" },
-    { "showOtherClasses", "Other classes" }, { "navArrow", "Nav arrow" },
-    { "useTomTom", "Use TomTom" }, { "navLock", "Lock arrow" },
-    { "questMyLevel", "My lvl only" }, { "questHideDone", "Hide done" },
+  f.dropdowns = {}
+  f.fixedChecks = {}
+  f.controlFrames = {}
+  f.rows = {}
+  local function Dropdown(parent, x, y, w, labelFn, optionsFn, onSelect)
+    local dd = MakeDropdown(parent, x, y, w, labelFn, optionsFn, onSelect)
+    f.dropdowns[#f.dropdowns + 1] = dd
+    return dd
+  end
+  local function Check(parent, x, y, key, label)
+    local cb = SettingCheck(parent, x, y, key, label)
+    f.fixedChecks[#f.fixedChecks + 1] = { key = key, cb = cb }
+    return cb
+  end
+  local function ControlFrame(tab)
+    local fr = CreateFrame("Frame", nil, f)
+    fr:SetSize(528, 58)
+    fr:SetPoint("TOPLEFT", 16, -86)
+    f.controlFrames[tab] = fr
+    return fr
+  end
+  local function Hint(parent, text)
+    local lbl = parent:CreateFontString(nil, "OVERLAY",
+                                        "GameFontHighlightSmall")
+    lbl:SetPoint("TOPLEFT", 2, -36)
+    lbl:SetText(MUTED .. text .. "|r")
+    return lbl
+  end
+
+  -- Farms tab controls
+  local farmsCtl = ControlFrame("farms")
+  local farmTypes = {
+    { value = "all", label = "Best for me" },
+    { value = "open", label = "Open world" },
+    { value = "dungeon", label = "Dungeon" },
+    { value = "mining", label = "Mining" },
+    { value = "herbalism", label = "Herbalism" },
+    { value = "skinning", label = "Skinning" },
+    { value = "rotation", label = "Rotation" },
   }
-  local sx, sy = 16, -84
-  for _, sd in ipairs(settingsDef) do
-    if sx > 400 then sx = 16; sy = sy - 24 end
-    local cb = CreateFrame("CheckButton", nil, f, "UICheckButtonTemplate")
-    cb:SetSize(22, 22)
-    cb:SetPoint("TOPLEFT", sx, sy)
-    cb:SetChecked(db.settings[sd[1]] and true or false)
-    local key = sd[1]
-    cb:SetScript("OnClick", function(self) db.settings[key] = self:GetChecked() and true or false; if key == "routeNodes" then RefreshPins(false) end; if key == "skinning" or key == "stackNodes" or key == "showOtherClasses" or key == "questMyLevel" or key == "questHideDone" then RefreshPanel() end
-    if (key == "navArrow" or key == "useTomTom") and navDest and navDest.farm then SetNavTarget(navDest.farm) end end)
-    local lbl = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    lbl:SetPoint("LEFT", cb, "RIGHT", 0, 0)
-    lbl:SetText(PARCH .. sd[2] .. "|r")
-    sx = sx + 24 + (lbl:GetStringWidth() or 40) + 10
-  end
-
-  -- Pin size cycle (Small/Medium/Large, default Small), persisted,
-  -- redraws pins/routes immediately.
-  if sx > 380 then sx = 16; sy = sy - 24 end
-  local pinBtn = GoldButton(f, "", 132, 22)
-  pinBtn:SetPoint("TOPLEFT", sx, sy)
-  local function PinBtnText()
-    local v = db.settings.pinSize or "small"
-    pinBtn:SetText("Pin size: " .. v:sub(1, 1):upper() .. v:sub(2))
-  end
-  PinBtnText()
-  pinBtn:SetScript("OnClick", function()
-    local order = { small = "medium", medium = "large", large = "small" }
-    db.settings.pinSize = order[db.settings.pinSize or "small"] or "small"
-    PinBtnText()
-    RefreshPins(false)
-  end)
-
-  -- Session-length selector (persisted): ranking is effective
-  -- value after travel+setup for this session length.
-  local sessLabel = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  sessLabel:SetPoint("TOPLEFT", 16, -176)
-  sessLabel:SetText(PARCH .. "Session:|r")
-  f.sessionBtns = {}
-  local sx2 = 70
-  for _, mins in ipairs({ 15, 30, 60, 120 }) do
-    local b = GoldButton(f, "", 52, 20)
-    b:SetPoint("TOPLEFT", sx2, -172)
-    local m = mins
-    b:SetScript("OnClick", function()
-      db.settings.sessionMinutes = m
+  Dropdown(farmsCtl, 0, 0, 210,
+    function()
+      for _, o in ipairs(farmTypes) do
+        if o.value == farmKind then return "Type: " .. o.label end
+      end
+      return "Type: Best for me"
+    end,
+    function() return farmTypes end,
+    function(v)
+      farmKind = v; filterKind = v
+      db.settings.farmKind = v
       RefreshPanel()
     end)
-    f.sessionBtns[mins] = b
-    sx2 = sx2 + 56
-  end
-  local sessNote = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  sessNote:SetPoint("TOPLEFT", sx2 + 4, -176)
-  sessNote:SetText(MUTED .. "after travel|r")
-  -- Price-source row: one button per dataset, labeled with its
-  -- age (fresh green <6h, stale orange >24h, active gold).
-  -- Auto prefers Auctionator (usually freshest when AH addons fight
-  -- for scans); explicit modes fall back with a stated reason.
-  local priceLabel2 = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  priceLabel2:SetPoint("TOPLEFT", 16, -200)
-  priceLabel2:SetText(PARCH .. "Prices:|r")
-  f.priceBtns = {}
-  local px = 64
-  for _, key in ipairs({ "auto", "auctionator", "ahledger" }) do
-    local b = GoldButton(f, key, 118, 30)
-    b:SetPoint("TOPLEFT", px, -196)
-    local fs = b:GetFontString()
-    if fs and fs.SetFontObject then Safe(fs.SetFontObject, fs, "GameFontHighlightSmall") end
-    local k = key
-    b:SetScript("OnClick", function()
-      db.settings.priceSource = k
+  local shuffle = GoldButton(farmsCtl, "Shuffle", 76, 24)
+  shuffle:SetPoint("TOPLEFT", 216, 0)
+  shuffle:SetScript("OnClick", function()
+    db.rotationSeed = (db.rotationSeed or 1) + 1
+    farmKind = "rotation"; filterKind = "rotation"
+    db.settings.farmKind = "rotation"
+    RefreshPanel()
+  end)
+  Dropdown(farmsCtl, 0, -30, 210,
+    function()
+      return "Session: " ..
+        ((db.settings and db.settings.sessionMinutes) or 60) .. " min"
+    end,
+    function()
+      local opts = {}
+      for _, m in ipairs({ 15, 30, 60, 120 }) do
+        opts[#opts + 1] = { value = m, label = m .. " minutes" }
+      end
+      return opts
+    end,
+    function(v) db.settings.sessionMinutes = v; RefreshPanel() end)
+  Check(farmsCtl, 216, -30, "showOtherClasses", "Other classes")
+  Hint(farmsCtl, "")
+  -- (session note moved into count line; keep layout clean)
+
+  -- Quests tab controls
+  local questsCtl = ControlFrame("quests")
+  Dropdown(questsCtl, 0, 0, 220,
+    function()
+      local v = (db.settings and db.settings.repQuestSort) or "rep"
+      return "Quest sort: " ..
+        (v == "level" and "Level" or v == "zone" and "Pickup zone"
+         or "XP rewarded")
+    end,
+    function()
+      return {
+        { value = "rep", label = "XP rewarded (high first)" },
+        { value = "level", label = "Quest level" },
+        { value = "zone", label = "Pickup zone" },
+      }
+    end,
+    function(v) db.settings.repQuestSort = v; RefreshPanel() end)
+  Check(questsCtl, 228, 0, "questMyLevel", "My lvl only")
+  Check(questsCtl, 352, 0, "questHideDone", "Hide done")
+  Hint(questsCtl, "All dungeons with quests left, any level")
+
+  -- Reps tab controls
+  local repsCtl = ControlFrame("reps")
+  Dropdown(repsCtl, 0, 0, 190,
+    function()
+      return "Sort: " ..
+        (((db.settings and db.settings.repSort) or "closest") == "name"
+         and "Name" or "Closest to next")
+    end,
+    function()
+      return {
+        { value = "closest", label = "Closest to next standing" },
+        { value = "name", label = "Faction name" },
+      }
+    end,
+    function(v) db.settings.repSort = v; RefreshPanel() end)
+  Dropdown(repsCtl, 196, 0, 210,
+    function()
+      local v = (db.settings and db.settings.repQuestSort) or "rep"
+      return "Quest sort: " ..
+        (v == "level" and "Level" or v == "zone" and "Zone" or "Rep")
+    end,
+    function()
+      return {
+        { value = "rep", label = "Rep rewarded (high first)" },
+        { value = "level", label = "Quest level" },
+        { value = "zone", label = "Zone" },
+      }
+    end,
+    function(v) db.settings.repQuestSort = v; RefreshPanel() end)
+  Check(repsCtl, 412, 0, "repGold", "Gold+Rep")
+  Hint(repsCtl, "Mobs, quests and turn-ins per faction")
+
+  -- Profs tab controls
+  local profsCtl = ControlFrame("profs")
+  Dropdown(profsCtl, 0, 0, 200,
+    function()
+      return "List: " ..
+        (profView == "buy" and "Buy recipes" or "Craft with my mats")
+    end,
+    function()
+      return {
+        { value = "craft", label = "Craft with my mats" },
+        { value = "buy", label = "Buy recipes" },
+      }
+    end,
+    function(v) profView = v; RefreshPanel() end)
+  Dropdown(profsCtl, 206, 0, 160,
+    function()
+      local v = (db.settings and db.settings.profFreqMin) or 0
+      return "Freq: " .. (v == 0 and "Any" or (v .. "+ listed"))
+    end,
+    function()
+      local opts = {}
+      for _, v in ipairs(FREQ_STEPS) do
+        opts[#opts + 1] = { value = v,
+          label = v == 0 and "Any frequency" or (v .. "+ listed") }
+      end
+      return opts
+    end,
+    function(v) db.settings.profFreqMin = v; RefreshPanel() end)
+  Dropdown(profsCtl, 372, 0, 156,
+    function()
+      return "Prof: " .. ((db.settings and db.settings.profFilter) or "All")
+    end,
+    function()
+      local opts = { { value = "All", label = "All professions" } }
+      local names = {}
+      for name in pairs(CharProfessions()) do names[#names + 1] = name end
+      table.sort(names)
+      for _, n in ipairs(names) do
+        opts[#opts + 1] = { value = n, label = n }
+      end
+      return opts
+    end,
+    function(v) db.settings.profFilter = v; RefreshPanel() end)
+  Hint(profsCtl, "Known recipes only for crafting; frequency = listed qty")
+
+  -- Settings tab controls (price source + pin size; the rest of
+  -- Settings scrolls below)
+  local settingsCtl = ControlFrame("settings")
+  Dropdown(settingsCtl, 0, 0, 360,
+    function()
+      local mode = (db.settings and db.settings.priceSource) or "auto"
+      if ForeverFarmPrices and ForeverFarmPrices.Ages then
+        for _, info in ipairs(ForeverFarmPrices.Ages()) do
+          if info.key == mode then
+            return "Prices: " .. info.label .. " - " .. info.detail
+          end
+        end
+      end
+      return "Prices: " .. mode
+    end,
+    function()
+      local opts = {}
+      if ForeverFarmPrices and ForeverFarmPrices.Ages then
+        for _, info in ipairs(ForeverFarmPrices.Ages()) do
+          opts[#opts + 1] = { value = info.key,
+            label = info.label .. " - " .. info.detail }
+        end
+      end
+      if #opts == 0 then
+        opts = { { value = "auto", label = "Auto" },
+                 { value = "auctionator", label = "Auctionator" },
+                 { value = "ahledger", label = "AHledger" } }
+      end
+      return opts
+    end,
+    function(v)
+      db.settings.priceSource = v
       if ForeverFarmPrices and ForeverFarmPrices.Init then
-        pcall(ForeverFarmPrices.Init, k)
+        pcall(ForeverFarmPrices.Init, v)
         Print(ForeverFarmPrices.Label())
       end
       RefreshPanel()
     end)
-    f.priceBtns[key] = b
-    px = px + 122
-  end
-  -- No-reload refresh: re-read AH addon data after a scan.
-  local refreshBtn = GoldButton(f, "Refresh\nprices", 72, 30)
-  refreshBtn:SetPoint("TOPLEFT", px, -196)
-  local rfs = refreshBtn:GetFontString()
-  if rfs and rfs.SetFontObject then Safe(rfs.SetFontObject, rfs, "GameFontHighlightSmall") end
+  local refreshBtn = GoldButton(settingsCtl, "Refresh prices", 150, 24)
+  refreshBtn:SetPoint("TOPLEFT", 366, 0)
   refreshBtn:SetScript("OnClick", function()
     if ForeverFarmPrices and ForeverFarmPrices.Refresh then
       pcall(ForeverFarmPrices.Refresh, db.settings.priceSource)
@@ -4036,17 +4288,47 @@ local function CreatePanel()
     end
     RefreshPanel()
   end)
+  Dropdown(settingsCtl, 0, -30, 210,
+    function()
+      local v = (db.settings and db.settings.pinSize) or "small"
+      return "Pin size: " .. v:sub(1, 1):upper() .. v:sub(2)
+    end,
+    function()
+      return {
+        { value = "small", label = "Small" },
+        { value = "medium", label = "Medium" },
+        { value = "large", label = "Large" },
+      }
+    end,
+    function(v) db.settings.pinSize = v; RefreshPins(false) end)
+  Hint(settingsCtl, "")
+  local pinHint = settingsCtl:CreateFontString(nil, "OVERLAY",
+                                               "GameFontHighlightSmall")
+  pinHint:SetPoint("TOPLEFT", 216, -36)
+  pinHint:SetText(MUTED .. "map pin / waypoint marker size|r")
+
+  -- Search (Farms/Quests/Reps/Profs lists)
+  local search = CreateFrame("EditBox", nil, f, "InputBoxTemplate")
+  search:SetSize(180, 22)
+  search:SetPoint("TOPRIGHT", -16, -116)
+  search:SetAutoFocus(false)
+  search:SetScript("OnTextChanged", function(self)
+    searchText = (self:GetText() or ""):lower()
+    RefreshPanel()
+  end)
+  search:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+  f.search = search
 
   local count = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  count:SetPoint("TOPLEFT", 16, -232)
-  count:SetPoint("TOPRIGHT", -16, -232)
+  count:SetPoint("TOPLEFT", 16, -150)
+  count:SetPoint("TOPRIGHT", -16, -150)
   count:SetJustifyH("LEFT")
   count:SetWordWrap(false)
   if count.SetMaxLines then Safe(count.SetMaxLines, count, 1) end
   f.count = count
 
   local scroll = CreateFrame("ScrollFrame", "ForeverFarmScroll", f, "UIPanelScrollFrameTemplate")
-  scroll:SetPoint("TOPLEFT", 16, -250)
+  scroll:SetPoint("TOPLEFT", 16, -168)
   scroll:SetPoint("BOTTOMRIGHT", -36, 16)
   local child = CreateFrame("Frame", nil, scroll)
   child:SetSize(500, 400)
@@ -4122,7 +4404,8 @@ frame:SetScript("OnEvent", function(_, event, ...)
                        useTomTom = false, navLock = false,
                        navScale = 1, questMyLevel = false,
                        questHideDone = true, profFreqMin = 0, profFilter = "All",
-                       repSort = "closest", repQuestSort = "rep", repGold = true }
+                       repSort = "closest", repQuestSort = "rep", repGold = true,
+                       panelTab = "farms", farmKind = "all" }
     for k, v in pairs(defaults) do
       if db.settings[k] == nil then db.settings[k] = v end
     end
@@ -4132,6 +4415,9 @@ frame:SetScript("OnEvent", function(_, event, ...)
       db.settings.priceSource = "auto"
     end
     db.macroOpts = db.settings  -- v0.1 compat alias
+    panelTab = db.settings.panelTab or "farms"
+    farmKind = db.settings.farmKind or "all"
+    SetPanelTab(panelTab)
     -- Addon-first prices: Auctionator/AHledger scan data, bundled
     -- estimates only as silent fallback; reprices ranking/routes/loot.
     if ForeverFarmPrices then
@@ -4156,7 +4442,7 @@ frame:SetScript("OnEvent", function(_, event, ...)
       WorldMapFrame:HookScript("OnShow", function() RefreshPins(false) end)
     end
     if db.currentMob then ApplyMacro(db.currentMob) end
-    Print("v0.8.0 loaded. /ffarm for the farm panel, /ffarm help for commands.")
+    Print("v0.9.0 loaded. /ffarm for the panel (Farms/Quests/Reps/Profs/Settings), /ffarm help for commands.")
 
   elseif event == "BANKFRAME_OPENED" then
     ScanBank()
@@ -4291,18 +4577,21 @@ SlashCmdList["FOREVERFARM"] = function(input)
   if cmd == "profs" or cmd == "professions" then
     if rest:lower():match("^buy") then profView = "buy"
     elseif rest:lower():match("^craft") then profView = "craft" end
-    filterKind = "profs"
     if not panel then panel = CreatePanel() end
-    panel:Show(); RefreshPanel()
+    panel:Show(); SetPanelTab("profs"); RefreshPanel()
   elseif cmd == "reps" or cmd == "rep" or cmd == "reputations" then
-    filterKind = "reps"
     if not panel then panel = CreatePanel() end
-    panel:Show(); RefreshPanel()
+    panel:Show(); SetPanelTab("reps"); RefreshPanel()
   elseif cmd == "quests" then
-    filterKind = "quests"
     if not panel then panel = CreatePanel() end
-    panel:Show(); RefreshPanel()
-  elseif cmd == "" or cmd == "panel" or cmd == "farms" then
+    panel:Show(); SetPanelTab("quests"); RefreshPanel()
+  elseif cmd == "settings" or cmd == "options" or cmd == "config" then
+    if not panel then panel = CreatePanel() end
+    panel:Show(); SetPanelTab("settings"); RefreshPanel()
+  elseif cmd == "farms" then
+    if not panel then panel = CreatePanel() end
+    panel:Show(); SetPanelTab("farms"); RefreshPanel()
+  elseif cmd == "" or cmd == "panel" then
     TogglePanel()
   elseif cmd == "scan" then
     local c = ScanCharacter()
@@ -4459,7 +4748,8 @@ SlashCmdList["FOREVERFARM"] = function(input)
     end
   else
     Print("Commands:")
-    Print("  /ffarm — farm panel (ranked list, filters, settings)")
+    Print("  /ffarm — panel, last tab (Farms/Quests/Reps/Profs/Settings)")
+    Print("  /ffarm farms|quests|reps|profs|settings — open that tab")
     Print("  /ffarm scan — re-read character info")
     Print("  /ffarm profs [buy|craft] — recipes worth buying / craft vs sell raw")
     Print("  /ffarm reps — reputation guide (mobs/quests/turn-ins per faction)")
