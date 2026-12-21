@@ -57,6 +57,16 @@ Before your first scan, bundled estimates are used and labeled as such.
 Farm values, routes, skinning, and HUD loot values all recompute from
 current prices, so the ranking re-sorts with the market.
 
+## Professions (v0.7.0)
+
+- **Craft with my mats:** known recipes craftable from bags + cached
+  bank, recursive base materials (ore/stone -> bars/powder -> ammo),
+  craft value vs selling mats raw, demand-cap and saturation warnings.
+- **Buy recipes:** unlearned recipes ranked by profit/craft scaled by
+  frequency (units listed in latest AHledger scan — supply proxy, not
+  sales), frequency filter, schematic price + payback crafts.
+- Prices from Auctionator/AHledger scan (Auto = most recent).
+
 ## Dungeon quest tracker (v0.6.0)
 **Quests** filter / `/ffarm quests`: all dungeons with uncompleted
 quests for your faction/class, sorted by XP still available at your
