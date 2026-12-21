@@ -40,6 +40,12 @@ every protected action requires your own click or keypress.
 - **Map pins** — small Questie-style dots; preview any farm's zone from
   anywhere to decide where to fly. One-click **Clear map**.
 
+## Load fix (v0.9.2)
+Unknown-event registrations (e.g. legacy `TRADE_SKILL_UPDATE` on the
+modern client) can no longer kill the addon: every `RegisterEvent`
+is pcall-guarded and old + modern event names are registered side
+by side.
+
 ## Load fix (v0.9.1)
 `ForeverFarmCore.lua` loads first and registers `/ffarm` + the
 draggable minimap button before any data file, so entry points work
