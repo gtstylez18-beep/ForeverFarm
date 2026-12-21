@@ -1,14 +1,15 @@
 ## Interface: 16001
 ## Title: ForeverFarm
-## Notes: Ranked farming companion for WoW Forever. Farm panel ranked for your class, professions, location and session length; character auto-read, target macros, session + loot tracking, map pins + gathering routes for every zone, navigation arrow + travel planner, SavedVariables export. Prices by AHledger. Dungeon quest tracker: XP still available per dungeon.
+## Notes: Ranked farming companion for WoW Forever. Farm panel ranked for your class, professions, location and session length; character auto-read, target macros, session + loot tracking, map pins + gathering routes for every zone, navigation arrow + travel planner, SavedVariables export. Prices by AHledger. Dungeon quest tracker: XP still available per dungeon. Professions: recipes worth buying + craft-vs-sell from your mats.
 ## Author: ForeverFarm contributors
-## Version: 0.6.0
+## Version: 0.7.0
 ## OptionalDeps: AHledger, Auctionator
 ## SavedVariables: ForeverFarmDB
 ForeverFarmData.lua
 ForeverFarmRoutes.lua
 ForeverFarmClassFarms.lua
 ForeverFarmTravel.lua
+ForeverFarmProfessions.lua
 ForeverFarmPrices.lua
 ForeverFarmDungeonQuests.lua
 ForeverFarm.lua

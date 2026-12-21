@@ -221,8 +221,19 @@ local NODE_YIELD = {
 
 local P = ForeverFarmPrices
 local bakedByName, currentByName = {}, {}
+local currentByID, listedQtyByID, listingsByID = {}, {}, {}
+local farmNames = {}
+for name in pairs(ITEM_ID) do farmNames[name] = true end
 local wantedID = {}
 for name, id in pairs(ITEM_ID) do wantedID[id] = name end
+-- v0.7.0 professions: AHledger parse also keeps every recipe
+-- product/reagent/schematic ID (price + listed qty = frequency proxy).
+if ForeverFarmProfessions and ForeverFarmProfessions.items then
+  for id, name in pairs(ForeverFarmProfessions.items) do
+    if not wantedID[id] then wantedID[id] = name end
+    if not ITEM_ID[name] then ITEM_ID[name] = id end
+  end
+end
 
 local bakedCollected = false
 local function CollectBaked()
@@ -262,7 +273,7 @@ local function ReadAHledger()
        and (not best or s.ts > best.ts) then best = s end
   end
   if not best then return nil end
-  local prices, total = {}, 0
+  local prices, pricesByID, qtyByID, listByID, total = {}, {}, {}, {}, 0
   for idS, qtyS, buyS in best.data:gmatch("(%d+):(%d+):(%d+):") do
     local id, qty, buy = tonumber(idS), tonumber(qtyS), tonumber(buyS)
     if id and qty and qty > 0 and buy and buy > 0 then
@@ -273,12 +284,19 @@ local function ReadAHledger()
         if not prices[name] or unit < prices[name] then
           prices[name] = unit
         end
+        if not pricesByID[id] or unit < pricesByID[id] then
+          pricesByID[id] = unit
+        end
+        qtyByID[id] = (qtyByID[id] or 0) + qty
+        listByID[id] = (listByID[id] or 0) + 1
       end
     end
   end
   local n = 0
   for _ in pairs(prices) do n = n + 1 end
-  return { ts = best.ts, prices = prices, matched = n, listings = total,
+  return { ts = best.ts, prices = prices, pricesByID = pricesByID,
+           qtyByID = qtyByID, listByID = listByID,
+           matched = n, listings = total,
            faction = best.faction, ruleset = best.ruleset }
 end
 
@@ -367,10 +385,13 @@ local function ReadAuctionator()
       #probes, firstErr and (" - error: " .. firstErr) or ""))
     if hits > 0 then
       local prices, n = {}, 0
+      P._aucGetter = g.fn
       for name, id in pairs(ITEM_ID) do
+        if farmNames[name] then
         local ok, price = pcall(g.fn, name, id)
         if ok and price and price > 0 then
           prices[name] = price; n = n + 1
+        end
         end
       end
       AucDebug(string.format("  -> %d farm items priced via %s", n, g.name))
@@ -523,12 +544,18 @@ function P.Init(mode)
   local ah = Cached("ahledger", ReadAHledger)
   local auc = Cached("auctionator", ReadAuctionator)
   P.ahledgerScan, P.auctionatorData = ah, auc
+  -- Frequency proxy (listed qty/listings) only exists in AHledger
+  -- scan data; keep it available whichever source prices come from.
+  listedQtyByID = ah and ah.qtyByID or {}
+  listingsByID = ah and ah.listByID or {}
   local function use(source, data)
     P.source = source
     P.scanTime = data and data.ts or nil
     P.count = data and data.matched or 0
     P.listings = data and data.listings or nil
     currentByName = data and data.prices or {}
+    currentByID = data and data.pricesByID or {}
+    P._aucCache = {}
   end
   local function bundled(reason)
     P.fallbackReason = reason
@@ -645,4 +672,34 @@ function P.Ages()
     { key = "ahledger", label = "AHledger",
       detail = ahAge or "no scan", state = ahState },
   }
+end
+
+-- v0.7.0 professions pricing by item ID, from the active source.
+-- Auctionator is queried on demand (its DB has no listed-qty data);
+-- AHledger prices/qty come from the parsed scan; bundled fallback
+-- covers farm items only.
+function P.PriceByID(id)
+  if not id then return nil end
+  if currentByID[id] then return currentByID[id] end
+  if P.source == "Auctionator" and P._aucGetter then
+    P._aucCache = P._aucCache or {}
+    if P._aucCache[id] == nil then
+      local name = wantedID[id] or ""
+      local ok, price = pcall(P._aucGetter, name, id)
+      P._aucCache[id] = (ok and price and price > 0) and price or false
+    end
+    if P._aucCache[id] then return P._aucCache[id] end
+  end
+  local name = wantedID[id]
+  return name and bakedByName[name] or nil
+end
+
+-- Frequency proxy: units currently listed in the latest AHledger
+-- scan. This is supply, not sales: a big number can mean popular
+-- OR saturated. nil when no AHledger scan exists.
+function P.ListedQty(id)
+  return id and listedQtyByID[id] or nil
+end
+function P.Listings(id)
+  return id and listingsByID[id] or nil
 end

@@ -1,10 +1,37 @@
-# ForeverFarm v0.6.0 — Install & Test
+# ForeverFarm v0.7.0 — Install & Test
 
 Commands: `/ffarm` (or `/foreverfarm`).
 
 Free, visible code, official APIs only, no automation: every protected
 action needs your click. See the repository README for features, price
 sources (Auctionator/AHledger), and ToS-safe design notes.
+
+## Professions (v0.7.0)
+
+Panel **Profs** filter (or `/ffarm profs [buy|craft]`), two lists:
+
+- **Craft with my mats** (default): known recipes only, from bags +
+  cached bank (bank scanned when opened). Recursive base mats count:
+  Dense Stone + Thorium Ore can become Dense Blasting Powder +
+  Thorium Bar, then Thorium Shells. Each row: max craftable,
+  recommended cap (~10% of listed supply), mat breakdown from your
+  inventory, craft value vs selling consumed mats raw, verdict
+  Craft / Sell raw / Hold. Saturated markets are flagged.
+- **Buy recipes**: unlearned recipes for your professions at your
+  skill, ranked by profit/craft (output after 5% AH cut - mat cost)
+  scaled by frequency. **Freq** filter: Any / 10+ / 100+ / 1000+
+  listed. Frequency = units listed in the latest AHledger scan —
+  a supply proxy, not sales (high can mean popular or saturated;
+  Auctionator has no listed-qty data). Schematic AH price and
+  payback crafts shown when the schematic item is in the data
+  (272 recipes); vendor/drop sources are not in the data.
+- **Prof** filter cycles All / your professions. Prices from the
+  active source (Auto = newest Auctionator/AHledger scan). Open
+  your profession window once if known recipes look wrong.
+- Data: 2,263 recipes (Engineering, Alchemy, Blacksmithing,
+  Leatherworking, Tailoring, Enchanting, Cooking, First Aid,
+  Mining smelts) from the AHledger crafting catalog; item names
+  QuestieDB Forever (GPL-3.0).
 
 ## v0.5.4 route fix
 Gathering routes regenerated: full-map loops (nodes respawn slowly, so
@@ -52,7 +79,7 @@ recalibrated under the respawn model (some move a lot vs v0.5.3).
    date, that checkbox is the fix, and note the correct number shown
    by your other working addons.
 5. Log in. You should see in chat:
-   `ForeverFarm: v0.6.0 loaded...` and `ForeverFarm: Character scanned: <name> lvl 60 Hunter...`
+   `ForeverFarm: v0.7.0 loaded...` and `ForeverFarm: Character scanned: <name> lvl 60 Hunter...`
 
 ## New in v0.4.0 (carried into v0.5.0) (class-aware dungeon farms — all 9 classes)
 

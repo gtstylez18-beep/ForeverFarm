@@ -1,4 +1,4 @@
--- ForeverFarm v0.5.5 — ranked farming
+-- ForeverFarm v0.7.0 — ranked farming
 -- companion addon for WoW Forever .
 -- Dashboard = brain (prices, rankings). This addon = hands + eyes:
 --   * character auto-read (class/professions/recipes/stats/gear/gold/bags/rep)
@@ -2812,14 +2812,566 @@ local function BuildQuestRow(parent, rowData, rank, y)
   return row, height
 end
 
+----------------------------------------------------------------------
+-- v0.7.0 professions module.
+--  Buy recipes: unlearned recipes for your professions ranked by
+--    profit/craft (output after 5% AH cut - mat cost) x frequency.
+--    Frequency = units listed in latest AHledger scan (supply
+--    proxy, NOT sales: high can mean popular or saturated).
+--  Craft with my mats: known recipes only, recursive base mats
+--    (Dense Stone + Thorium Ore -> powder + bar -> Thorium
+--    Shells), craft value vs selling the consumed mats raw.
+-- Prices from active source (Auctionator/AHledger Auto).
+----------------------------------------------------------------------
+local profView = "craft"  -- "craft" | "buy"
+
+local function ProfData()
+  return ForeverFarmProfessions
+end
+
+local function ItemName(id)
+  local d = ProfData()
+  return (d and d.items and d.items[id]) or ("item " .. tostring(id))
+end
+
+local function VendorPrice(id)
+  if not GetItemInfo then return nil end
+  local _, _, _, _, _, _, _, _, _, _, sell = Safe(GetItemInfo, id)
+  if sell and sell > 0 then return sell end
+  return nil
+end
+
+-- Net unit value if sold: AH after 5% cut, else vendor, else nil.
+local function SellValue(id)
+  local ah = ForeverFarmPrices and ForeverFarmPrices.PriceByID
+             and ForeverFarmPrices.PriceByID(id)
+  local vendor = VendorPrice(id)
+  local ahNet = ah and ah * 0.95 or nil
+  if ahNet and vendor then return math.max(ahNet, vendor), ah, vendor end
+  return ahNet or vendor, ah, vendor
+end
+
+-- Buy cost of a mat at AH (no cut for buyer), vendor fallback x1.25
+-- is unknown, so vendor-only mats cost their vendor price (floor).
+local function MatCost(id)
+  local ah = ForeverFarmPrices and ForeverFarmPrices.PriceByID
+             and ForeverFarmPrices.PriceByID(id)
+  if ah then return ah end
+  return VendorPrice(id)
+end
+
+local function CharProfessions()
+  -- name -> skill, live first, scan fallback
+  local out = {}
+  if GetProfessions and GetProfessionInfo then
+    local idxs = { Safe(GetProfessions) }
+    for _, idx in ipairs(idxs) do
+      if idx then
+        local name, _, skill = Safe(GetProfessionInfo, idx)
+        if name and not IsSecret(name) then out[name] = skill or 0 end
+      end
+    end
+  end
+  if not next(out) then
+    local profs = db and db.character and db.character.professions
+    if type(profs) == "table" then
+      for _, p in ipairs(profs) do
+        if type(p) == "table" and p.name then out[p.name] = p.skill or 0 end
+      end
+    end
+  end
+  return out
+end
+
+local knownCache, knownCacheAt = nil, 0
+local function KnownRecipes()
+  -- set of recipeID and recipe name known. Live C_TradeSkillUI
+  -- per-recipe check is authoritative; scan names are fallback.
+  local now = (time and time()) or 0
+  if knownCache and now - knownCacheAt < 30 then return knownCache end
+  local known, anyLive = {}, false
+  local d = ProfData()
+  if d and C_TradeSkillUI and C_TradeSkillUI.GetRecipeInfo then
+    for _, r in ipairs(d.recipes) do
+      local info = Safe(C_TradeSkillUI.GetRecipeInfo, r[1])
+      if type(info) == "table" and info.learned ~= nil then
+        anyLive = true
+        if info.learned then known[r[1]] = true; known[r[7]] = true end
+      end
+    end
+  end
+  if not anyLive then
+    local profs = db and db.character and db.character.professions
+    local names = profs and profs.knownRecipes
+    if type(names) == "table" then
+      for _, n in ipairs(names) do known[n] = true end
+    end
+    if db and db.knownRecipeNames then
+      for n in pairs(db.knownRecipeNames) do known[n] = true end
+    end
+  end
+  known._live = anyLive
+  knownCache, knownCacheAt = known, now
+  return known
+end
+
+local function ScanInventory()
+  -- bags 0-4 (+keyring -2) live; bank from cache (scanned when open)
+  local inv, bankUsed = {}, false
+  local getSlots = (C_Container and C_Container.GetContainerNumSlots)
+                   or GetContainerNumSlots
+  local getInfo = C_Container and C_Container.GetContainerItemInfo
+  local getLink = (C_Container and C_Container.GetContainerItemLink)
+                  or GetContainerItemLink
+  local getCount = GetContainerItemInfo
+  if getSlots then
+    for bag = -2, 4 do
+      local slots = Safe(getSlots, bag) or 0
+      for s = 1, slots do
+        local id, count
+        if getInfo then
+          local info = Safe(getInfo, bag, s)
+          if type(info) == "table" then
+            id, count = info.itemID, info.stackCount
+          end
+        end
+        if not id and getLink then
+          local link = Safe(getLink, bag, s)
+          if link and not IsSecret(link) then
+            id = tonumber(link:match("|Hitem:(%d+)") or "")
+            if getCount then
+              local _, c = Safe(getCount, bag, s)
+              count = c
+            end
+          end
+        end
+        if id then inv[id] = (inv[id] or 0) + (count or 1) end
+      end
+    end
+  end
+  if db and type(db.bankInventory) == "table" then
+    for id, n in pairs(db.bankInventory) do
+      inv[id] = (inv[id] or 0) + n
+      bankUsed = true
+    end
+  end
+  return inv, bankUsed
+end
+
+local function ScanBank()
+  if not db then return end
+  local getSlots = (C_Container and C_Container.GetContainerNumSlots)
+                   or GetContainerNumSlots
+  local getInfo = C_Container and C_Container.GetContainerItemInfo
+  if not getSlots then return end
+  local bank = {}
+  for _, bag in ipairs({ -1, 5, 6, 7, 8, 9, 10, 11 }) do
+    local slots = Safe(getSlots, bag) or 0
+    for s = 1, slots do
+      local info = getInfo and Safe(getInfo, bag, s)
+      if type(info) == "table" and info.itemID then
+        bank[info.itemID] = (bank[info.itemID] or 0)
+                            + (info.stackCount or 1)
+      end
+    end
+  end
+  if next(bank) then
+    db.bankInventory = bank
+    db.bankScannedAt = (time and time()) or 0
+  end
+end
+
+-- Recipe indexes, built once.
+local profIndex = nil
+local function ProfIndex()
+  if profIndex then return profIndex end
+  local d = ProfData()
+  if not d then return nil end
+  local byProduct, recipes = {}, {}
+  for _, r in ipairs(d.recipes) do
+    local rec = { id = r[1], prof = d.professions[r[2]],
+                  product = r[3], qty = r[4], skill = r[5],
+                  schematic = r[6] > 0 and r[6] or nil,
+                  name = r[7], reagents = r[8] }
+    recipes[#recipes + 1] = rec
+    byProduct[rec.product] = byProduct[rec.product] or {}
+    table.insert(byProduct[rec.product], rec)
+  end
+  profIndex = { recipes = recipes, byProduct = byProduct }
+  return profIndex
+end
+
+-- Profit per craft at current prices; nil if any price unknown.
+local function CraftProfit(rec)
+  local outVal = SellValue(rec.product)
+  if not outVal then return nil end
+  local matCost, breakdown = 0, {}
+  for _, rg in ipairs(rec.reagents) do
+    local c = MatCost(rg[1])
+    if not c then return nil end
+    matCost = matCost + c * rg[2]
+    breakdown[#breakdown + 1] = { id = rg[1], qty = rg[2], unit = c }
+  end
+  return outVal * rec.qty - matCost, outVal * rec.qty, matCost, breakdown
+end
+
+local function Frequency(id)
+  if ForeverFarmPrices and ForeverFarmPrices.ListedQty then
+    return ForeverFarmPrices.ListedQty(id)
+  end
+  return nil
+end
+
+local FREQ_STEPS = { 0, 10, 100, 1000 }
+local function BuyRecipeRows()
+  local rows, idx = {}, ProfIndex()
+  if not idx then return rows end
+  local profs, known = CharProfessions(), KnownRecipes()
+  local freqMin = (db.settings and db.settings.profFreqMin) or 0
+  local profFilter = db.settings and db.settings.profFilter or "All"
+  for _, rec in ipairs(idx.recipes) do
+    local skill = profs[rec.prof]
+    if skill and rec.skill <= skill
+       and not known[rec.id] and not known[rec.name]
+       and (profFilter == "All" or profFilter == rec.prof) then
+      local profit, outVal, matCost, breakdown = CraftProfit(rec)
+      if profit and profit > 0 then
+        local freq = Frequency(rec.product)
+        if freqMin == 0 or (freq and freq >= freqMin) then
+          local searchOk = searchText == ""
+            or rec.name:lower():find(searchText, 1, true)
+            or ItemName(rec.product):lower():find(searchText, 1, true)
+          if searchOk then
+            local schematicPrice = rec.schematic
+              and MatCost(rec.schematic) or nil
+            rows[#rows + 1] = {
+              rec = rec, profit = profit, outVal = outVal,
+              matCost = matCost, breakdown = breakdown, freq = freq,
+              -- score: profit scaled by log frequency so a 10k-listed
+              -- staple beats a 1-listed lottery at equal profit
+              score = profit * (freq and (math.log(1 + freq) / math.log(10)) or 0.5),
+              schematicPrice = schematicPrice,
+              payback = schematicPrice and profit > 0
+                and math.ceil(schematicPrice / profit) or nil,
+            }
+          end
+        end
+      end
+    end
+  end
+  table.sort(rows, function(a, b) return a.score > b.score end)
+  return rows
+end
+
+-- Recursive consume: use inventory first, craft intermediates from
+-- KNOWN recipes when short. consumed[] records base items taken
+-- from inventory (what selling raw would have earned).
+local function Consume(id, qty, inv, consumed, known, idx, depth)
+  if qty <= 0 then return true end
+  if depth > 6 then return false end
+  local have = inv[id] or 0
+  local take = math.min(have, qty)
+  if take > 0 then
+    inv[id] = have - take
+    consumed[id] = (consumed[id] or 0) + take
+    qty = qty - take
+  end
+  if qty == 0 then return true end
+  local makers = idx.byProduct[id]
+  if not makers then return false end
+  for _, maker in ipairs(makers) do
+    if known[maker.id] or known[maker.name] then
+      local batches = math.ceil(qty / maker.qty)
+      local invCopy, consCopy = {}, {}
+      for k, v in pairs(inv) do invCopy[k] = v end
+      for k, v in pairs(consumed) do consCopy[k] = v end
+      local ok = true
+      for _, rg in ipairs(maker.reagents) do
+        if not Consume(rg[1], rg[2] * batches, invCopy, consCopy,
+                       known, idx, depth + 1) then
+          ok = false; break
+        end
+      end
+      if ok then
+        for k in pairs(inv) do inv[k] = nil end
+        for k, v in pairs(invCopy) do inv[k] = v end
+        for k in pairs(consumed) do consumed[k] = nil end
+        for k, v in pairs(consCopy) do consumed[k] = v end
+        local leftover = batches * maker.qty - qty
+        if leftover > 0 then inv[id] = (inv[id] or 0) + leftover end
+        return true
+      end
+    end
+  end
+  return false
+end
+
+local function CraftWithMatsRows()
+  local rows, idx = {}, ProfIndex()
+  if not idx then return rows end
+  local profs, known = CharProfessions(), KnownRecipes()
+  local profFilter = db.settings and db.settings.profFilter or "All"
+  local inventory, bankUsed = ScanInventory()
+  for _, rec in ipairs(idx.recipes) do
+    if profs[rec.prof] and (known[rec.id] or known[rec.name])
+       and (profFilter == "All" or profFilter == rec.prof) then
+      -- max craftable via incremental simulation (cap 100 crafts)
+      local inv, consumed, crafts = {}, {}, 0
+      for k, v in pairs(inventory) do inv[k] = v end
+      while crafts < 100 do
+        local invTry, consTry = {}, {}
+        for k, v in pairs(inv) do invTry[k] = v end
+        for k, v in pairs(consumed) do consTry[k] = v end
+        local ok = true
+        for _, rg in ipairs(rec.reagents) do
+          if not Consume(rg[1], rg[2], invTry, consTry,
+                         known, idx, 0) then
+            ok = false; break
+          end
+        end
+        if not ok then break end
+        inv, consumed, crafts = invTry, consTry, crafts + 1
+      end
+      if crafts > 0 then
+        local outUnit = SellValue(rec.product)
+        local matRawValue, breakdown, priceKnown = 0, {}, true
+        for id, n in pairs(consumed) do
+          local v = SellValue(id)
+          if not v then priceKnown = false; v = 0 end
+          matRawValue = matRawValue + v * n
+          breakdown[#breakdown + 1] = { id = id, qty = n, unit = v }
+        end
+        table.sort(breakdown, function(a, b)
+          return a.unit * a.qty > b.unit * b.qty end)
+        local outTotal = outUnit and outUnit * rec.qty * crafts or nil
+        local profit = outTotal and (outTotal - matRawValue) or nil
+        local freq = Frequency(rec.product)
+        -- demand cap: don't dump more than ~10% of listed supply
+        local capCrafts = crafts
+        if freq and freq > 0 then
+          capCrafts = math.max(1, math.min(crafts,
+            math.floor(freq * 0.1 / rec.qty)))
+        end
+        local verdict
+        if not profit or not priceKnown then verdict = "Hold"
+        elseif profit > 0 then verdict = "Craft"
+        else verdict = "Sell raw" end
+        local searchOk = searchText == ""
+          or rec.name:lower():find(searchText, 1, true)
+          or ItemName(rec.product):lower():find(searchText, 1, true)
+        if searchOk then
+          rows[#rows + 1] = {
+            rec = rec, crafts = crafts, capCrafts = capCrafts,
+            consumed = consumed, breakdown = breakdown,
+            matRawValue = matRawValue, outTotal = outTotal,
+            profit = profit, profitPerCraft = profit
+              and profit / crafts or nil,
+            freq = freq, verdict = verdict, bankUsed = bankUsed,
+            saturated = freq ~= nil and rec.qty * crafts > freq,
+          }
+        end
+      end
+    end
+  end
+  table.sort(rows, function(a, b)
+    return (a.profit or -1e18) > (b.profit or -1e18) end)
+  return rows
+end
+
+local function BuildProfRow(parent, rowData, rank, y)
+  local rec = rowData.rec
+  local key = "prof:" .. profView .. ":" .. rec.id
+  local expanded = expandedName == key
+  local row = CreateFrame("Button", nil, parent, "BackdropTemplate")
+  row:SetSize(500, 26)
+  row:SetPoint("TOPLEFT", 0, y)
+  if row.SetBackdrop then
+    row:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+                      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+                      edgeSize = 10, insets = { left = 3, right = 3, top = 3, bottom = 3 } })
+    if expanded then row:SetBackdropColor(0.16, 0.12, 0.05, 0.95)
+    else row:SetBackdropColor(0.05, 0.04, 0.03, 0.85) end
+  end
+  local headerBtn = CreateFrame("Button", nil, row)
+  headerBtn:SetPoint("TOPLEFT", 0, 0)
+  headerBtn:SetPoint("TOPRIGHT", 0, 0)
+  headerBtn:SetHeight(26)
+  headerBtn:SetScript("OnClick", function()
+    expandedName = expanded and nil or key
+    RefreshPanel()
+  end)
+  local head = headerBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  head:SetPoint("TOPLEFT", 10, -6)
+  head:SetPoint("TOPRIGHT", -112, -6)
+  head:SetJustifyH("LEFT")
+  head:SetWordWrap(false)
+  if head.SetMaxLines then Safe(head.SetMaxLines, head, 1) end
+  local sub
+  if profView == "buy" then
+    sub = string.format("%s · skill %d · %s listed",
+      rec.prof, rec.skill,
+      rowData.freq and tostring(rowData.freq) or "?")
+  else
+    sub = string.format("%s · %s x%d · %s listed",
+      rowData.verdict, ItemName(rec.product),
+      rec.qty * rowData.capCrafts,
+      rowData.freq and tostring(rowData.freq) or "?")
+  end
+  head:SetText(string.format("%s%s #%d|r %s%s|r %s· %s|r",
+    GOLD, expanded and "▾" or "▸", rank, PARCH, rec.name, MUTED, sub))
+  local val = headerBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  val:SetPoint("TOPRIGHT", -10, -6)
+  val:SetWidth(98)
+  val:SetJustifyH("RIGHT")
+  val:SetWordWrap(false)
+  if profView == "buy" then
+    val:SetText(GOLD .. "+" .. Money(rowData.profit) .. "|r"
+                .. MUTED .. "/craft|r")
+  else
+    val:SetText((rowData.profit and rowData.profit > 0 and GOLD
+                 or "|cffff8000")
+                .. (rowData.profit and ((rowData.profit > 0 and "+" or "")
+                    .. Money(rowData.profit)) or "?") .. "|r")
+  end
+  local height = 26
+  if expanded then
+    local lines = {}
+    if profView == "buy" then
+      lines[#lines + 1] = string.format(
+        "%sMakes %s x%d · sells ~%s after cut · mats %s · profit %s/craft|r",
+        MUTED, ItemName(rec.product), rec.qty, Money(rowData.outVal),
+        Money(rowData.matCost), Money(rowData.profit))
+      for _, b in ipairs(rowData.breakdown) do
+        lines[#lines + 1] = string.format("  %s%s x%d @ %s|r",
+          PARCH, ItemName(b.id), b.qty, Money(b.unit))
+      end
+      lines[#lines + 1] = MUTED .. "Frequency: "
+        .. (rowData.freq and (rowData.freq
+            .. " units listed in latest AHledger scan (supply proxy, not sales)")
+            or "unknown (no AHledger scan; Auctionator has no listed-qty data)")
+        .. "|r"
+      if rec.schematic then
+        lines[#lines + 1] = string.format(
+          "%sLearn from: %s%s|r", MUTED, PARCH, ItemName(rec.schematic))
+        if rowData.schematicPrice then
+          lines[#lines + 1] = string.format(
+            "%sSchematic on AH ~%s · pays back in %d crafts|r",
+            MUTED, Money(rowData.schematicPrice), rowData.payback or 0)
+        else
+          lines[#lines + 1] = MUTED
+            .. "Schematic not priced in current scan (vendor/drop source not in data).|r"
+        end
+      else
+        lines[#lines + 1] = MUTED
+          .. "No schematic item in data (trainer/vendor/drop source unknown).|r"
+      end
+    else
+      lines[#lines + 1] = string.format(
+        "%s%s: craft %d (max %d from bags%s) -> %s x%d worth %s; mats sell raw for %s|r",
+        rowData.verdict == "Craft" and GOLD or MUTED, rowData.verdict,
+        rowData.capCrafts, rowData.crafts,
+        rowData.bankUsed and "+bank" or "",
+        ItemName(rec.product), rec.qty * rowData.crafts,
+        rowData.outTotal and Money(rowData.outTotal) or "?",
+        Money(rowData.matRawValue))
+      lines[#lines + 1] = MUTED .. "Base mats consumed from inventory:|r"
+      for _, b in ipairs(rowData.breakdown) do
+        lines[#lines + 1] = string.format("  %s%s x%d @ %s raw|r",
+          PARCH, ItemName(b.id), b.qty, Money(b.unit))
+      end
+      if rowData.saturated then
+        lines[#lines + 1] = "|cffff8000Saturated: crafting all "
+          .. rowData.crafts .. " makes more than currently listed ("
+          .. tostring(rowData.freq) .. "). Cap shown is ~10% of listed supply.|r"
+      elseif rowData.freq then
+        lines[#lines + 1] = MUTED .. "Demand proxy: " .. rowData.freq
+          .. " listed; recommended cap ~10% of listed supply.|r"
+      else
+        lines[#lines + 1] = MUTED
+          .. "Demand unknown (no AHledger scan) - craft small batches.|r"
+      end
+      if rowData.verdict == "Hold" then
+        lines[#lines + 1] = MUTED
+          .. "Hold: missing AH/vendor price for output or a mat.|r"
+      end
+    end
+    local body = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    body:SetPoint("TOPLEFT", 14, -28)
+    body:SetWidth(472)
+    body:SetJustifyH("LEFT")
+    body:SetWordWrap(true)
+    body:SetText(table.concat(lines, "\n"))
+    local bodyH = #lines * 14
+    if body.GetStringHeight then
+      local sh = Safe(body.GetStringHeight, body)
+      if sh and sh > bodyH then bodyH = sh end
+    end
+    height = 28 + bodyH + 10
+  end
+  row:SetHeight(height)
+  return row, height
+end
+
+local function BuildProfControls(parent, y)
+  local row = CreateFrame("Frame", nil, parent)
+  row:SetSize(500, 30)
+  row:SetPoint("TOPLEFT", 0, y)
+  local function btn(text, x, w, fn)
+    local b = GoldButton(row, text, w, 24)
+    b:SetPoint("TOPLEFT", x, -3)
+    b:SetScript("OnClick", fn)
+    return b
+  end
+  btn(profView == "craft" and "[Craft with my mats]" or "Craft with my mats",
+      0, 150, function() profView = "craft"; RefreshPanel() end)
+  btn(profView == "buy" and "[Buy recipes]" or "Buy recipes",
+      154, 110, function() profView = "buy"; RefreshPanel() end)
+  local freqMin = (db.settings and db.settings.profFreqMin) or 0
+  btn("Freq: " .. (freqMin == 0 and "Any" or (freqMin .. "+ listed")),
+      268, 118, function()
+        local nxt = 0
+        for i, v in ipairs(FREQ_STEPS) do
+          if v == freqMin then nxt = FREQ_STEPS[i + 1] or 0 end
+        end
+        db.settings.profFreqMin = nxt
+        RefreshPanel()
+      end)
+  local profFilter = (db.settings and db.settings.profFilter) or "All"
+  btn("Prof: " .. profFilter, 390, 110, function()
+    local names = { "All" }
+    for name in pairs(CharProfessions()) do names[#names + 1] = name end
+    table.sort(names)
+    local nxt = "All"
+    for i, n in ipairs(names) do
+      if n == profFilter then nxt = names[i + 1] or "All" end
+    end
+    db.settings.profFilter = nxt
+    RefreshPanel()
+  end)
+  return row, 34
+end
+
+
 RefreshPanel = function()
   if not panel then return end
   local child = panel.scrollChild
   for _, r in ipairs(panel.rows or {}) do r:Hide(); r:SetParent(nil) end
   panel.rows = {}
-  local farms = filterKind == "quests" and {} or FilteredFarms()
+  local farms = (filterKind == "quests" or filterKind == "profs")
+                and {} or FilteredFarms()
   local y = 0
-  if filterKind == "quests" then
+  if filterKind == "profs" then
+    local ctrl, ch = BuildProfControls(child, y)
+    panel.rows[#panel.rows + 1] = ctrl
+    y = y - ch - 4
+    farms = profView == "buy" and BuyRecipeRows() or CraftWithMatsRows()
+    for i, r in ipairs(farms) do
+      if i > 60 then break end
+      local rowFrame, h = BuildProfRow(child, r, i, y)
+      panel.rows[#panel.rows + 1] = rowFrame
+      y = y - h - 4
+    end
+  elseif filterKind == "quests" then
     farms = DungeonQuestRows()
     for i, r in ipairs(farms) do
       local rowFrame, h = BuildQuestRow(child, r, i, y)
@@ -2861,7 +3413,11 @@ RefreshPanel = function()
   if panel.priceSub and ForeverFarmPrices and ForeverFarmPrices.Label then
     panel.priceSub:SetText(MUTED .. ForeverFarmPrices.Label() .. "|r")
   end
-  panel.count:SetText(filterKind == "quests"
+  panel.count:SetText(filterKind == "profs"
+    and (#farms .. (profView == "buy"
+      and " unlearned recipes worth buying · profit x frequency (listed qty proxy)"
+      or " known recipes craftable from your mats · craft vs sell raw"))
+    or filterKind == "quests"
     and (#farms .. " dungeons with quests left · sorted by XP still available · all levels shown")
     or filterKind == "rotation"
     and ("Rotation trio - varied zone+type within ~15% of top; Shuffle for another")
@@ -2907,18 +3463,18 @@ local function CreatePanel()
                   { "dungeon", "Dungeon" }, { "mining", "Mining" },
                   { "herbalism", "Herbalism" }, { "skinning", "Skinning" },
                   { "rotation", "Rotation" },
-                  { "quests", "Quests" } }
+                  { "quests", "Quests" }, { "profs", "Profs" } }
   local x = 16
   f.filterBtns = {}
   for _, k in ipairs(kinds) do
-    local b = GoldButton(f, k[2], 54, 22)
+    local b = GoldButton(f, k[2], 50, 22)
     b:SetPoint("TOPLEFT", x, -56)
     local kind = k[1]
     b:SetScript("OnClick", function() filterKind = kind; RefreshPanel() end)
     f.filterBtns[kind] = b
-    x = x + 58
+    x = x + 53
   end
-  local shuffle = GoldButton(f, "Shuffle", 64, 22)
+  local shuffle = GoldButton(f, "Shuffle", 56, 22)
   shuffle:SetPoint("TOPLEFT", x, -56)
   shuffle:SetScript("OnClick", function()
     db.rotationSeed = (db.rotationSeed or 1) + 1
@@ -3099,7 +3655,8 @@ for _, ev in ipairs({ "ADDON_LOADED", "PLAYER_LOGIN", "PLAYER_TARGET_CHANGED",
                       "UNIT_COMBAT", "PARTY_KILL", "CHAT_MSG_LOOT",
                       "CHAT_MSG_MONEY",
                       "PLAYER_REGEN_ENABLED", "PLAYER_LOGOUT", "TAXIMAP_OPENED",
-                      "AUCTION_HOUSE_CLOSED",
+                      "AUCTION_HOUSE_CLOSED", "BANKFRAME_OPENED",
+                      "TRADE_SKILL_SHOW", "TRADE_SKILL_UPDATE",
                       "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" }) do
   frame:RegisterEvent(ev)
 end
@@ -3119,7 +3676,7 @@ frame:SetScript("OnEvent", function(_, event, ...)
                        sessionMinutes = 60, priceSource = "auto",
                        useTomTom = false, navLock = false,
                        navScale = 1, questMyLevel = false,
-                       questHideDone = true }
+                       questHideDone = true, profFreqMin = 0, profFilter = "All" }
     for k, v in pairs(defaults) do
       if db.settings[k] == nil then db.settings[k] = v end
     end
@@ -3153,7 +3710,28 @@ frame:SetScript("OnEvent", function(_, event, ...)
       WorldMapFrame:HookScript("OnShow", function() RefreshPins(false) end)
     end
     if db.currentMob then ApplyMacro(db.currentMob) end
-    Print("v0.5.5 loaded. /ffarm for the farm panel, /ffarm help for commands.")
+    Print("v0.7.0 loaded. /ffarm for the farm panel, /ffarm help for commands.")
+
+  elseif event == "BANKFRAME_OPENED" then
+    ScanBank()
+    if panel and panel:IsShown() and filterKind == "profs" then
+      RefreshPanel()
+    end
+
+  elseif event == "TRADE_SKILL_SHOW" or event == "TRADE_SKILL_UPDATE" then
+    -- Capture known recipe names from the open profession window
+    -- (fallback when C_TradeSkillUI learned flags are unavailable).
+    if GetNumTradeSkills and GetTradeSkillInfo then
+      db.knownRecipeNames = db.knownRecipeNames or {}
+      local n = Safe(GetNumTradeSkills) or 0
+      for i = 1, n do
+        local name, kind = Safe(GetTradeSkillInfo, i)
+        if name and kind ~= "header" and not IsSecret(name) then
+          db.knownRecipeNames[name] = true
+        end
+      end
+      knownCache = nil
+    end
 
   elseif event == "TAXIMAP_OPENED" then
     RecordTaxiNodes()
@@ -3264,7 +3842,13 @@ SLASH_FOREVERFARM2 = "/foreverfarm"
 SlashCmdList["FOREVERFARM"] = function(input)
   local cmd, rest = (input or ""):match("^(%S*)%s*(.-)$")
   cmd = (cmd or ""):lower()
-  if cmd == "quests" then
+  if cmd == "profs" or cmd == "professions" then
+    if rest:lower():match("^buy") then profView = "buy"
+    elseif rest:lower():match("^craft") then profView = "craft" end
+    filterKind = "profs"
+    if not panel then panel = CreatePanel() end
+    panel:Show(); RefreshPanel()
+  elseif cmd == "quests" then
     filterKind = "quests"
     if not panel then panel = CreatePanel() end
     panel:Show(); RefreshPanel()
@@ -3427,6 +4011,7 @@ SlashCmdList["FOREVERFARM"] = function(input)
     Print("Commands:")
     Print("  /ffarm — farm panel (ranked list, filters, settings)")
     Print("  /ffarm scan — re-read character info")
+    Print("  /ffarm profs [buy|craft] — recipes worth buying / craft vs sell raw")
     Print("  /ffarm macro <mob> / target / button / hud / clear / classdebug / pins [off|force|debug|size small|medium|large]")
     Print("  /ffarm start [name] / stop / status / prices [auto|auctionator|ahledger] / opts marker|mark|pet")
     Print("Data saves to SavedVariables on logout/reload.")
