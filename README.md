@@ -40,6 +40,13 @@ every protected action requires your own click or keypress.
 - **Map pins** — small Questie-style dots; preview any farm's zone from
   anywhere to decide where to fly. One-click **Clear map**.
 
+## Readability + resizable window (v0.9.3)
+Expanded rows use section headers, bullets, and right-aligned table
+values instead of a wall of text; long quest/drop/material lists show
+the top 10 with **Show all**. Drag the panel's bottom-right corner to
+resize (persisted; `/ffarm size reset` restores 560x560,
+`/ffarm size 700x650` sets a size). The session HUD scales the same way.
+
 ## Load fix (v0.9.2)
 Unknown-event registrations (e.g. legacy `TRADE_SKILL_UPDATE` on the
 modern client) can no longer kill the addon: every `RegisterEvent`
