@@ -1,4 +1,4 @@
-# ForeverFarm v0.5.5 — Install & Test
+# ForeverFarm v0.6.0 — Install & Test
 
 Commands: `/ffarm` (or `/foreverfarm`).
 
@@ -52,7 +52,7 @@ recalibrated under the respawn model (some move a lot vs v0.5.3).
    date, that checkbox is the fix, and note the correct number shown
    by your other working addons.
 5. Log in. You should see in chat:
-   `ForeverFarm: v0.5.5 loaded...` and `ForeverFarm: Character scanned: <name> lvl 60 Hunter...`
+   `ForeverFarm: v0.6.0 loaded...` and `ForeverFarm: Character scanned: <name> lvl 60 Hunter...`
 
 ## New in v0.4.0 (carried into v0.5.0) (class-aware dungeon farms — all 9 classes)
 
@@ -116,7 +116,7 @@ hearth prompt) and retargets as you change zones. Known flight
 points are recorded when you open a taxi map; until then main hubs
 are assumed known, with a note if the destination FP is unknown.
 
-Navigation arrow (v0.5.5, Zygor/RestedXP style): no box — a big
+Navigation arrow (v0.6.0, Zygor/RestedXP style): no box — a big
 green arrow with centered outlined text under it (action / next
 step / distance + ETA, e.g. "218 yd 0:31"). Arrow rotates smoothly
 and shifts green (facing it) -> yellow -> red (facing away).
@@ -343,3 +343,16 @@ fall back to bundled estimates with the reason stated if that source
 has no data. Dungeon/class farms are modeled runs (coin/vendor/chest)
 and don't reprice; open-world farms, routes, skinning, and session
 loot values do.
+
+
+## Dungeon quest tracker (v0.6.0)
+Panel **Quests** filter (or `/ffarm quests`): every dungeon with
+uncompleted quests for your faction/class, all levels shown by
+default, sorted by XP still available at your level. Expand a row
+for the quest list (done checkmarks, pickup NPC/zone/coords, chain
+prerequisites), Entrance pins + nav arrow to the entrance.
+XP uses Forever scaling (full to quest level +5, 80% +6, 60% +7,
+50% floor +8); at 60 it shows gold instead (XP converts to gold).
+Toggles: **My lvl only** (off by default), **Hide done** (on).
+Quest data: QuestieDB Forever (GPL-3.0); quest XP from CMaNGOS
+classic-db (GPL-3.0), Forever-only quests estimated (~).

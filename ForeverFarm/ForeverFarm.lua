@@ -2631,17 +2631,207 @@ local function BuildRow(parent, farm, rank, y)
   return row, height
 end
 
+----------------------------------------------------------------------
+-- v0.6.0 dungeon quest tracker. ALL dungeons with uncompleted
+-- quests listed by default (at 50+ Deadmines still shows
+-- if quests not done), sorted by XP still available at your level.
+-- XP scaling is Forever's observed table: full to questLevel+5,
+-- 80% at +6, 60% at +7, 50% floor at +8 or more. At level 60 XP
+-- converts to gold (RewMoneyMaxLevel), shown instead.
+----------------------------------------------------------------------
+local function QuestDone(id)
+  local fn = (C_QuestLog and C_QuestLog.IsQuestFlaggedCompleted)
+             or _G.IsQuestFlaggedCompleted
+  if not fn then return false end
+  local ok, r = pcall(fn, id)
+  return ok and r and true or false
+end
+
+local function QuestXPAt(q, charLevel)
+  local diff = charLevel - (q.questLevel or 0)
+  local pct = 1
+  if diff == 6 then pct = 0.8
+  elseif diff == 7 then pct = 0.6
+  elseif diff >= 8 then pct = 0.5 end
+  return math.floor((q.xp or 0) * pct / 5 + 0.5) * 5, pct
+end
+
+local function DungeonQuestRows()
+  local rows = {}
+  if not ForeverFarmDungeonQuests then return rows end
+  local charLevel = Safe(UnitLevel, "player") or
+    (db and db.character and db.character.level) or 60
+  local faction = Safe(UnitFactionGroup, "player") or
+    (db and db.character and db.character.faction)
+  local class = CharClass()
+  for _, d in ipairs(ForeverFarmDungeonQuests) do
+    local total, remaining, xpLeft, goldLeft = 0, 0, 0, 0
+    local quests = {}
+    for _, q in ipairs(d.quests or {}) do
+      local okF = not q.faction or not faction or q.faction == faction
+      local okC = true
+      if q.classes and class then
+        okC = false
+        for _, c in ipairs(q.classes) do if c == class then okC = true end end
+      end
+      if okF and okC then
+        total = total + 1
+        local done = QuestDone(q.id)
+        local xp = QuestXPAt(q, charLevel)
+        if not done then
+          remaining = remaining + 1
+          xpLeft = xpLeft + xp
+          goldLeft = goldLeft + (q.gold60 or 0)
+        end
+        quests[#quests + 1] = { q = q, done = done, xpNow = xp }
+      end
+    end
+    local searchOk = searchText == "" or
+      d.name:lower():find(searchText, 1, true) or
+      d.zone:lower():find(searchText, 1, true)
+    local levelOk = true
+    if db and db.settings and db.settings.questMyLevel then
+      levelOk = charLevel >= d.minLevel - 2 and charLevel <= d.maxLevel + 5
+    end
+    local hideDone = db and db.settings and db.settings.questHideDone
+    if total > 0 and searchOk and levelOk
+       and not (hideDone and remaining == 0) then
+      rows[#rows + 1] = { dungeon = d, total = total,
+        remaining = remaining, xpLeft = xpLeft, goldLeft = goldLeft,
+        quests = quests, charLevel = charLevel }
+    end
+  end
+  table.sort(rows, function(a, b)
+    local av = a.charLevel >= 60 and a.goldLeft or a.xpLeft
+    local bv = b.charLevel >= 60 and b.goldLeft or b.xpLeft
+    if av ~= bv then return av > bv end
+    return a.dungeon.minLevel < b.dungeon.minLevel
+  end)
+  return rows
+end
+
+local function BuildQuestRow(parent, rowData, rank, y)
+  local d = rowData.dungeon
+  local expanded = expandedName == ("quests:" .. d.name)
+  local row = CreateFrame("Button", nil, parent, "BackdropTemplate")
+  row:SetSize(500, 26)
+  row:SetPoint("TOPLEFT", 0, y)
+  if row.SetBackdrop then
+    row:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+                      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+                      edgeSize = 10, insets = { left = 3, right = 3, top = 3, bottom = 3 } })
+    if expanded then row:SetBackdropColor(0.16, 0.12, 0.05, 0.95)
+    else row:SetBackdropColor(0.05, 0.04, 0.03, 0.85) end
+  end
+  local headerBtn = CreateFrame("Button", nil, row)
+  headerBtn:SetPoint("TOPLEFT", 0, 0)
+  headerBtn:SetPoint("TOPRIGHT", 0, 0)
+  headerBtn:SetHeight(26)
+  headerBtn:SetScript("OnClick", function()
+    expandedName = expanded and nil or ("quests:" .. d.name)
+    RefreshPanel()
+  end)
+  local head = headerBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  head:SetPoint("TOPLEFT", 10, -6)
+  head:SetPoint("TOPRIGHT", -112, -6)
+  head:SetJustifyH("LEFT")
+  head:SetWordWrap(false)
+  if head.SetMaxLines then Safe(head.SetMaxLines, head, 1) end
+  head:SetText(string.format("%s%s #%d|r %s%s|r %s· lvl %d-%d · %d/%d quests left|r",
+    GOLD, expanded and "▾" or "▸", rank, PARCH, d.name, MUTED,
+    d.minLevel, d.maxLevel, rowData.remaining, rowData.total))
+  local val = headerBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  val:SetPoint("TOPRIGHT", -10, -6)
+  val:SetWidth(98)
+  val:SetJustifyH("RIGHT")
+  val:SetWordWrap(false)
+  if rowData.charLevel >= 60 then
+    val:SetText(string.format("%s%s|r%s gold|r", GOLD,
+      Money(rowData.goldLeft), MUTED))
+  else
+    val:SetText(string.format("%s%s|r%s XP|r", GOLD,
+      tostring(rowData.xpLeft), MUTED))
+  end
+  local height = 26
+  if expanded then
+    local lines = {}
+    lines[#lines + 1] = MUTED .. "Entrance: " .. d.zone .. " " ..
+      d.x .. ", " .. d.y .. " · XP at your level (Forever scaling: " ..
+      "full to +5, 80% +6, 60% +7, 50% floor +8)|r"
+    if rowData.charLevel >= 60 then
+      lines[#lines + 1] = MUTED ..
+        "At 60 quest XP converts to gold; values show gold instead.|r"
+    end
+    for _, entry in ipairs(rowData.quests) do
+      local q = entry.q
+      local mark = entry.done and "|cff1eff00[done]|r" or "|cffffd100[ ]|r"
+      local value = rowData.charLevel >= 60
+        and Money(q.gold60) or ((q.xpEst and "~" or "") .. entry.xpNow .. " XP")
+      local line = string.format("  %s %s%s|r %s(lvl %d, req %d) · %s|r",
+        mark, entry.done and MUTED or PARCH, q.name, MUTED,
+        q.questLevel, q.minLevel, value)
+      if q.pickup then
+        line = line .. string.format("\n      %sPickup: %s%s|r", MUTED,
+          q.pickup,
+          q.pickupZone and (" · " .. q.pickupZone ..
+            (q.pickupX and q.pickupX >= 0
+             and (" " .. q.pickupX .. ", " .. q.pickupY) or "")) or "")
+      end
+      if q.pre and not entry.done then
+        local missing = {}
+        for _, pid in ipairs(q.pre) do
+          if not QuestDone(pid) then missing[#missing + 1] = pid end
+        end
+        if #missing > 0 then
+          line = line .. string.format("\n      %sChain: finish quest %s first|r",
+            MUTED, table.concat(missing, ", "))
+        end
+      end
+      lines[#lines + 1] = line
+    end
+    local body = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    body:SetPoint("TOPLEFT", 14, -28)
+    body:SetWidth(472)
+    body:SetJustifyH("LEFT")
+    body:SetWordWrap(true)
+    body:SetText(table.concat(lines, "\n"))
+    local bodyH = #lines * 14
+    if body.GetStringHeight then
+      local sh = Safe(body.GetStringHeight, body)
+      if sh and sh > bodyH then bodyH = sh end
+    end
+    height = 28 + bodyH + 34
+    local pins = GoldButton(row, "Entrance pins", 110, 22)
+    pins:SetPoint("BOTTOMLEFT", 10, 8)
+    pins:SetScript("OnClick", function()
+      ShowPins({ name = d.name .. " entrance", zone = d.zone,
+                 kind = "dungeon", coords = { { d.x, d.y } } })
+    end)
+  end
+  row:SetHeight(height)
+  return row, height
+end
+
 RefreshPanel = function()
   if not panel then return end
   local child = panel.scrollChild
   for _, r in ipairs(panel.rows or {}) do r:Hide(); r:SetParent(nil) end
   panel.rows = {}
-  local farms = FilteredFarms()
+  local farms = filterKind == "quests" and {} or FilteredFarms()
   local y = 0
-  for i, f in ipairs(farms) do
-    local rowFrame, h = BuildRow(child, f, i, y)
-    panel.rows[#panel.rows + 1] = rowFrame
-    y = y - h - 4
+  if filterKind == "quests" then
+    farms = DungeonQuestRows()
+    for i, r in ipairs(farms) do
+      local rowFrame, h = BuildQuestRow(child, r, i, y)
+      panel.rows[#panel.rows + 1] = rowFrame
+      y = y - h - 4
+    end
+  else
+    for i, f in ipairs(farms) do
+      local rowFrame, h = BuildRow(child, f, i, y)
+      panel.rows[#panel.rows + 1] = rowFrame
+      y = y - h - 4
+    end
   end
   child:SetHeight(math.max(1, -y))
   local mine = CharClass()
@@ -2671,7 +2861,9 @@ RefreshPanel = function()
   if panel.priceSub and ForeverFarmPrices and ForeverFarmPrices.Label then
     panel.priceSub:SetText(MUTED .. ForeverFarmPrices.Label() .. "|r")
   end
-  panel.count:SetText(filterKind == "rotation"
+  panel.count:SetText(filterKind == "quests"
+    and (#farms .. " dungeons with quests left · sorted by XP still available · all levels shown")
+    or filterKind == "rotation"
     and ("Rotation trio - varied zone+type within ~15% of top; Shuffle for another")
     or (#farms .. " farms · ranked by stacked total value" ..
         (mine and (" · for " .. (CLASS_NAMES[mine] or mine)) or "") ..
@@ -2714,16 +2906,17 @@ local function CreatePanel()
   local kinds = { { "all", "All" }, { "open", "Open" },
                   { "dungeon", "Dungeon" }, { "mining", "Mining" },
                   { "herbalism", "Herbalism" }, { "skinning", "Skinning" },
-                  { "rotation", "Rotation" } }
+                  { "rotation", "Rotation" },
+                  { "quests", "Quests" } }
   local x = 16
   f.filterBtns = {}
   for _, k in ipairs(kinds) do
-    local b = GoldButton(f, k[2], 62, 22)
+    local b = GoldButton(f, k[2], 54, 22)
     b:SetPoint("TOPLEFT", x, -56)
     local kind = k[1]
     b:SetScript("OnClick", function() filterKind = kind; RefreshPanel() end)
     f.filterBtns[kind] = b
-    x = x + 66
+    x = x + 58
   end
   local shuffle = GoldButton(f, "Shuffle", 64, 22)
   shuffle:SetPoint("TOPLEFT", x, -56)
@@ -2748,6 +2941,7 @@ local function CreatePanel()
     { "skinning", "Skinning value" }, { "stackNodes", "Stack nodes" },
     { "showOtherClasses", "Other classes" }, { "navArrow", "Nav arrow" },
     { "useTomTom", "Use TomTom" }, { "navLock", "Lock arrow" },
+    { "questMyLevel", "My lvl only" }, { "questHideDone", "Hide done" },
   }
   local sx, sy = 16, -84
   for _, sd in ipairs(settingsDef) do
@@ -2757,7 +2951,7 @@ local function CreatePanel()
     cb:SetPoint("TOPLEFT", sx, sy)
     cb:SetChecked(db.settings[sd[1]] and true or false)
     local key = sd[1]
-    cb:SetScript("OnClick", function(self) db.settings[key] = self:GetChecked() and true or false; if key == "routeNodes" then RefreshPins(false) end; if key == "skinning" or key == "stackNodes" or key == "showOtherClasses" then RefreshPanel() end
+    cb:SetScript("OnClick", function(self) db.settings[key] = self:GetChecked() and true or false; if key == "routeNodes" then RefreshPins(false) end; if key == "skinning" or key == "stackNodes" or key == "showOtherClasses" or key == "questMyLevel" or key == "questHideDone" then RefreshPanel() end
     if (key == "navArrow" or key == "useTomTom") and navDest and navDest.farm then SetNavTarget(navDest.farm) end end)
     local lbl = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     lbl:SetPoint("LEFT", cb, "RIGHT", 0, 0)
@@ -2924,7 +3118,8 @@ frame:SetScript("OnEvent", function(_, event, ...)
                        showOtherClasses = false, navArrow = true,
                        sessionMinutes = 60, priceSource = "auto",
                        useTomTom = false, navLock = false,
-                       navScale = 1 }
+                       navScale = 1, questMyLevel = false,
+                       questHideDone = true }
     for k, v in pairs(defaults) do
       if db.settings[k] == nil then db.settings[k] = v end
     end
@@ -3069,7 +3264,11 @@ SLASH_FOREVERFARM2 = "/foreverfarm"
 SlashCmdList["FOREVERFARM"] = function(input)
   local cmd, rest = (input or ""):match("^(%S*)%s*(.-)$")
   cmd = (cmd or ""):lower()
-  if cmd == "" or cmd == "panel" or cmd == "farms" then
+  if cmd == "quests" then
+    filterKind = "quests"
+    if not panel then panel = CreatePanel() end
+    panel:Show(); RefreshPanel()
+  elseif cmd == "" or cmd == "panel" or cmd == "farms" then
     TogglePanel()
   elseif cmd == "scan" then
     local c = ScanCharacter()
