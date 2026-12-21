@@ -57,6 +57,12 @@ Before your first scan, bundled estimates are used and labeled as such.
 Farm values, routes, skinning, and HUD loot values all recompute from
 current prices, so the ranking re-sorts with the market.
 
+## Dungeon quest tracker (v0.6.0)
+**Quests** filter / `/ffarm quests`: all dungeons with uncompleted
+quests for your faction/class, sorted by XP still available at your
+level (Forever scaling; gold shown at 60), expandable quest list
+with pickups and chain prerequisites, entrance pins + nav arrow.
+
 ## Install
 
 1. Download the latest release zip (or clone this repo) and copy the
