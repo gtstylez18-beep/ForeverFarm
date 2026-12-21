@@ -1,4 +1,4 @@
--- ForeverFarm v0.9.8 — ranked farming
+-- ForeverFarm v0.9.9 — ranked farming
 -- companion addon for WoW Forever.
 -- Dashboard = brain (prices, rankings). This addon = hands + eyes:
 --   * character auto-read (class/professions/recipes/stats/gear/gold/bags/rep)
@@ -3974,7 +3974,7 @@ end
 -- v0.8.0 reputation guide: which mobs to farm / quests to do /
 -- turn-ins to buy per faction, current standing, fastest path to
 -- next standing. Darnassus featured (concise summary: quest rep
--- left, runecloth stacks after quests, cloth turn-in NPC).
+-- left, runecloth stacks from current rep, cloth turn-in NPC).
 -- Rep values are classic-db baseline; Forever may retune.
 ----------------------------------------------------------------------
 STANDING_NAMES = { "Hated", "Hostile", "Unfriendly", "Neutral",
@@ -4175,7 +4175,7 @@ local function BuildRepRow(parent, rowData, rank, y)
   if expanded then
     local d = NewDetail(row, "reps:" .. fac.name)
     -- v0.9.5 trimmed summary: standing, rep to Exalted, quest rep
-    -- left; Darnassus adds runecloth-after-quests + turn-in NPC.
+    -- left; Darnassus adds runecloth-to-Exalted + turn-in NPC.
     -- Rewards/notes/mount pricing removed; detail lives in the
     -- Mob farms / Quests left / Repeatable turn-ins sections below.
     d:Section("Summary")
@@ -4197,8 +4197,10 @@ local function BuildRepRow(parent, rowData, rank, y)
     d:Table(PARCH .. "Quest rep left|r",
       GOLD .. rowData.questRepLeft .. " rep|r " .. MUTED ..
       "(" .. #rowData.questsLeft .. " quests)|r", 170)
-    -- Darnassus runecloth estimate: stacks remaining after quest
-    -- rep, priced from the ACTIVE scan source only (Auctionator or
+    -- Darnassus runecloth estimate: ONE figure from CURRENT rep
+    -- only (quest rep left is shown separately above and does not
+    -- reduce this), priced from the ACTIVE scan source only
+    -- (Auctionator or
     -- AHledger; bundled estimates deliberately do not count here).
     local runeclothStacks, runeclothUnit
     if fac.featured then
@@ -4207,7 +4209,7 @@ local function BuildRepRow(parent, rowData, rank, y)
         and ForeverFarmPrices.ActivePriceByID(14047) or nil
       if rowData.toExalted then
         runeclothStacks = math.ceil(
-          math.max(0, rowData.toExalted - rowData.questRepLeft) / 50)
+          math.max(0, rowData.toExalted) / 50)
       end
     end
     if fac.featured and rowData.toExalted and rowData.toExalted > 0 then
@@ -4221,7 +4223,7 @@ local function BuildRepRow(parent, rowData, rank, y)
         clothRight = GOLD .. runeclothStacks .. " stacks|r " ..
           MUTED .. "(scan AH for cost)|r"
       end
-      d:Table(PARCH .. "Runecloth after quests|r", clothRight, 300)
+      d:Table(PARCH .. "Runecloth to Exalted|r", clothRight, 300)
       d:Table(PARCH .. "Cloth turn-in|r",
         PARCH .. "Raedon Duskstriker|r " .. MUTED .. "· Darnassus|r", 220)
     end
@@ -4285,7 +4287,7 @@ local function BuildRepRow(parent, rowData, rank, y)
         local right = GOLD .. "+" .. (q.rep or 0) .. " rep|r"
         if fac.featured and q.id == 7801 then
           -- Additional Runecloth: per-stack price + total for the
-          -- stacks still needed after quests, same active-source
+          -- stacks needed from current rep, same active-source
           -- unit price as the Summary estimate above.
           if runeclothUnit then
             local perStack = runeclothUnit * 20
@@ -4472,7 +4474,7 @@ local function BuildSettingsRows(child)
   r, h = SettingsTextBlock(child, y, "Prices & data", priceLines)
   rows[#rows + 1] = r; y = y - h - 6
 
-  local version = "0.9.8"
+  local version = "0.9.9"
   if GetAddOnMetadata then
     version = Safe(GetAddOnMetadata, ADDON, "Version") or version
   end
@@ -5253,7 +5255,7 @@ local function OnEventHandler(_, event, ...)
             function() pcall(RefreshPins, false) end)
     end
     if db.currentMob then pcall(ApplyMacro, db.currentMob) end
-    Print("v0.9.8 loaded. /ffarm for the panel (Farms/Quests/Reps/Profs/Settings), /ffarm help for commands.")
+    Print("v0.9.9 loaded. /ffarm for the panel (Farms/Quests/Reps/Profs/Settings), /ffarm help for commands.")
 
   elseif event == "BANKFRAME_OPENED" then
     pcall(ScanBank)
