@@ -1,0 +1,13 @@
+## Interface: 16001
+## Title: ForeverFarm
+## Notes: Ranked farming companion for WoW Forever. Farm panel ranked for your class, professions, location and session length; character auto-read, target macros, session + loot tracking, map pins + gathering routes for every zone, navigation arrow + travel planner, SavedVariables export. Prices by AHledger.
+## Author: ForeverFarm contributors
+## Version: 0.5.5
+## OptionalDeps: AHledger, Auctionator
+## SavedVariables: ForeverFarmDB
+ForeverFarmData.lua
+ForeverFarmRoutes.lua
+ForeverFarmClassFarms.lua
+ForeverFarmTravel.lua
+ForeverFarmPrices.lua
+ForeverFarm.lua
