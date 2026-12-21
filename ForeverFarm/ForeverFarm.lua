@@ -1,4 +1,4 @@
--- ForeverFarm v0.7.0 — ranked farming
+-- ForeverFarm v0.8.0 — ranked farming
 -- companion addon for WoW Forever .
 -- Dashboard = brain (prices, rankings). This addon = hands + eyes:
 --   * character auto-read (class/professions/recipes/stats/gear/gold/bags/rep)
@@ -2762,7 +2762,18 @@ local function BuildQuestRow(parent, rowData, rank, y)
       lines[#lines + 1] = MUTED ..
         "At 60 quest XP converts to gold; values show gold instead.|r"
     end
-    for _, entry in ipairs(rowData.quests) do
+    local sortedQuests = {}
+    for _, e in ipairs(rowData.quests) do sortedQuests[#sortedQuests + 1] = e end
+    local dqSort = (db.settings and db.settings.repQuestSort) or "rep"
+    table.sort(sortedQuests, function(a, b)
+      if a.done ~= b.done then return not a.done end
+      if dqSort == "level" then
+        return (a.q.questLevel or 0) < (b.q.questLevel or 0)
+      end
+      -- "rep" sort = XP/gold rewarded descending here
+      return (a.xpNow or 0) > (b.xpNow or 0)
+    end)
+    for _, entry in ipairs(sortedQuests) do
       local q = entry.q
       local mark = entry.done and "|cff1eff00[done]|r" or "|cffffd100[ ]|r"
       local value = rowData.charLevel >= 60
@@ -3352,12 +3363,434 @@ local function BuildProfControls(parent, y)
 end
 
 
+----------------------------------------------------------------------
+-- v0.8.0 reputation guide: which mobs to farm / quests to do /
+-- turn-ins to buy per faction, current standing, fastest path to
+-- next standing. Darnassus featured (Nightsaber path: quests by
+-- zone, cloth turn-ins, cost to Exalted, mount + riding totals).
+-- Rep values are classic-db baseline; Forever may retune.
+----------------------------------------------------------------------
+local STANDING_NAMES = { "Hated", "Hostile", "Unfriendly", "Neutral",
+                         "Friendly", "Honored", "Revered", "Exalted" }
+-- barMin/barMax per standingId (1=Hated .. 8=Exalted)
+local STANDING_RANGE = {
+  { -42000, -6000 }, { -6000, -3000 }, { -3000, 0 }, { 0, 3000 },
+  { 3000, 9000 }, { 9000, 21000 }, { 21000, 42000 }, { 42000, 43000 },
+}
+
+local function FactionStanding(factionId, factionName)
+  -- Returns standingId, barValue, barMin, barMax or nil.
+  if C_Reputation and C_Reputation.GetFactionDataByID then
+    local d = Safe(C_Reputation.GetFactionDataByID, factionId)
+    if type(d) == "table" and d.reaction then
+      local sid = d.reaction
+      local range = STANDING_RANGE[sid] or { 0, 3000 }
+      local val = d.currentStanding or range[1]
+      return sid, val, d.currentReactionThreshold or range[1],
+             d.nextReactionThreshold or range[2]
+    end
+  end
+  local getInfo = GetFactionInfo
+  local getNum = GetNumFactions
+  if getInfo and getNum then
+    local n = Safe(getNum) or 0
+    for i = 1, n do
+      local name, _, sid, barMin, barMax, barValue = Safe(getInfo, i)
+      if name and not IsSecret(name) and name == factionName and sid then
+        return sid, barValue or barMin or 0, barMin or 0, barMax or 0
+      end
+    end
+  end
+  return nil
+end
+
+local function RepKph(mob, charLevel)
+  -- Kills/hr model: overlap farm kph wins; else level-based solo
+  -- estimate, elites/bosses much slower. Estimate, labeled in UI.
+  local farms = ForeverFarmData and ForeverFarmData.farms
+  if farms then
+    for _, f in ipairs(farms) do
+      if f.name == mob.name and f.kph and f.kph > 0 then
+        return f.kph, f
+      end
+    end
+  end
+  local kph
+  if mob.hi >= 58 then kph = 90
+  elseif mob.hi >= 50 then kph = 120
+  elseif mob.hi >= 40 then kph = 150
+  else kph = 180 end
+  if mob.rank and mob.rank >= 3 then kph = 6        -- boss: per-run
+  elseif mob.rank and mob.rank >= 1 then kph = math.floor(kph / 3) end
+  if charLevel and mob.hi and charLevel - mob.hi >= 10 then
+    kph = kph * 1.5  -- grey mobs die fast (rep may be reduced)
+  end
+  return kph, nil
+end
+
+local function TurninCost(q)
+  -- Copper cost of required items at current AH prices; nil if
+  -- any price unknown or no items.
+  if not q.items or #q.items == 0 then return nil end
+  local total = 0
+  for _, it in ipairs(q.items) do
+    local p = ForeverFarmPrices and ForeverFarmPrices.PriceByID
+              and ForeverFarmPrices.PriceByID(it.id)
+    if not p then return nil end
+    total = total + p * it.count
+  end
+  return total
+end
+
+local function RepRows()
+  local rows = {}
+  if not ForeverFarmReputations then return rows end
+  local charLevel = Safe(UnitLevel, "player") or
+    (db and db.character and db.character.level) or 60
+  local playerFaction = Safe(UnitFactionGroup, "player") or
+    (db and db.character and db.character.faction)
+  for _, fac in ipairs(ForeverFarmReputations) do
+    local sid, val, barMin, barMax = FactionStanding(fac.id, fac.name)
+    local remaining = nil
+    if sid and sid < 8 then remaining = math.max(0, (barMax or 0) - (val or 0)) end
+    local toExalted = nil
+    if sid then toExalted = math.max(0, 42000 - (val or 0)) end
+    -- quests remaining (faction-filtered, not done)
+    local questsLeft, questRepLeft = {}, 0
+    for _, q in ipairs(fac.quests or {}) do
+      local okF = not q.faction or not playerFaction
+                  or q.faction == playerFaction
+      if okF and not QuestDone(q.id) then
+        questsLeft[#questsLeft + 1] = q
+        questRepLeft = questRepLeft + (q.rep or 0)
+      end
+    end
+    -- best mob farm by rep/hr (respecting standing cap)
+    local curRank = sid and (sid - 1) or 3  -- 0 Hated .. 7 Exalted
+    local bestMob, bestRepHr = nil, 0
+    for _, m in ipairs(fac.mobs or {}) do
+      if curRank < (m.cap or 7) then
+        local kph = RepKph(m, charLevel)
+        local rhr = (m.rep or 0) * kph
+        if rhr > bestRepHr then bestRepHr = rhr; bestMob = m end
+      end
+    end
+    local searchOk = searchText == "" or
+      fac.name:lower():find(searchText, 1, true)
+    if searchOk then
+      rows[#rows + 1] = { fac = fac, sid = sid, val = val,
+        barMin = barMin, barMax = barMax, remaining = remaining,
+        toExalted = toExalted, questsLeft = questsLeft,
+        questRepLeft = questRepLeft, bestMob = bestMob,
+        bestRepHr = bestRepHr, charLevel = charLevel }
+    end
+  end
+  local sortMode = (db.settings and db.settings.repSort) or "closest"
+  table.sort(rows, function(a, b)
+    if a.fac.featured ~= b.fac.featured then return a.fac.featured end
+    if sortMode == "name" then return a.fac.name < b.fac.name end
+    local av = a.remaining or 999999
+    local bv = b.remaining or 999999
+    if av ~= bv then return av < bv end
+    return a.fac.name < b.fac.name
+  end)
+  return rows
+end
+
+local function SortRepQuests(quests)
+  local mode = (db.settings and db.settings.repQuestSort) or "rep"
+  local out = {}
+  for _, q in ipairs(quests) do out[#out + 1] = q end
+  table.sort(out, function(a, b)
+    if mode == "level" then
+      if a.questLevel ~= b.questLevel then
+        return (a.questLevel or 0) < (b.questLevel or 0) end
+      return (a.rep or 0) > (b.rep or 0)
+    elseif mode == "zone" then
+      local az, bz = a.zone or a.pickupZone or "", b.zone or b.pickupZone or ""
+      if az ~= bz then return az < bz end
+      return (a.rep or 0) > (b.rep or 0)
+    end
+    -- rep descending (default)
+    if (a.rep or 0) ~= (b.rep or 0) then return (a.rep or 0) > (b.rep or 0) end
+    return (a.questLevel or 0) < (b.questLevel or 0)
+  end)
+  return out
+end
+
+local function BuildRepRow(parent, rowData, rank, y)
+  local fac = rowData.fac
+  local expanded = expandedName == ("reps:" .. fac.name)
+  local row = CreateFrame("Button", nil, parent, "BackdropTemplate")
+  row:SetSize(500, 26)
+  row:SetPoint("TOPLEFT", 0, y)
+  if row.SetBackdrop then
+    row:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+                      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+                      edgeSize = 10, insets = { left = 3, right = 3, top = 3, bottom = 3 } })
+    if expanded then row:SetBackdropColor(0.16, 0.12, 0.05, 0.95)
+    elseif fac.featured then row:SetBackdropColor(0.10, 0.10, 0.04, 0.95)
+    else row:SetBackdropColor(0.05, 0.04, 0.03, 0.85) end
+  end
+  local headerBtn = CreateFrame("Button", nil, row)
+  headerBtn:SetPoint("TOPLEFT", 0, 0)
+  headerBtn:SetPoint("TOPRIGHT", 0, 0)
+  headerBtn:SetHeight(26)
+  headerBtn:SetScript("OnClick", function()
+    expandedName = expanded and nil or ("reps:" .. fac.name)
+    RefreshPanel()
+  end)
+  local standingText = "standing unknown"
+  if rowData.sid then
+    standingText = STANDING_NAMES[rowData.sid] or "?"
+    if rowData.sid < 8 and rowData.barMax and rowData.barMin then
+      standingText = standingText .. " " ..
+        tostring((rowData.val or 0) - rowData.barMin) .. "/" ..
+        tostring(rowData.barMax - rowData.barMin)
+    end
+  end
+  local head = headerBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  head:SetPoint("TOPLEFT", 10, -6)
+  head:SetPoint("TOPRIGHT", -132, -6)
+  head:SetJustifyH("LEFT")
+  head:SetWordWrap(false)
+  if head.SetMaxLines then Safe(head.SetMaxLines, head, 1) end
+  head:SetText(string.format("%s%s #%d|r %s%s%s|r %s· %s|r",
+    GOLD, expanded and "▾" or "▸", rank, PARCH, fac.name,
+    fac.featured and " ★" or "", MUTED, standingText))
+  local val = headerBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  val:SetPoint("TOPRIGHT", -10, -6)
+  val:SetWidth(118)
+  val:SetJustifyH("RIGHT")
+  val:SetWordWrap(false)
+  if rowData.sid and rowData.sid >= 8 then
+    val:SetText("|cff1eff00Exalted|r")
+  elseif rowData.remaining then
+    val:SetText(string.format("%s%d|r%s to %s|r", GOLD, rowData.remaining,
+      MUTED, STANDING_NAMES[(rowData.sid or 4) + 1] or "next"))
+  else
+    val:SetText(MUTED .. "open rep pane|r")
+  end
+  local height = 26
+  if expanded then
+    local lines = {}
+    lines[#lines + 1] = MUTED .. fac.rewards .. "|r"
+    lines[#lines + 1] = MUTED .. fac.note .. "|r"
+    if rowData.remaining and rowData.bestRepHr > 0 then
+      lines[#lines + 1] = string.format(
+        "%sFastest path: ~%.1f hr to %s farming %s (~%d rep/hr est.)|r",
+        PARCH, rowData.remaining / rowData.bestRepHr,
+        STANDING_NAMES[(rowData.sid or 4) + 1] or "next",
+        rowData.bestMob.name, rowData.bestRepHr)
+    end
+    if rowData.toExalted and rowData.toExalted > 0 then
+      local extra = ""
+      if rowData.bestRepHr > 0 then
+        extra = string.format(" (~%.1f hr at best farm rate)",
+                              rowData.toExalted / rowData.bestRepHr)
+      end
+      lines[#lines + 1] = MUTED .. rowData.toExalted ..
+        " rep to Exalted" .. extra .. "|r"
+    end
+    -- Featured Darnassus: Nightsaber cost breakdown
+    if fac.featured then
+      local runePrice = ForeverFarmPrices and ForeverFarmPrices.PriceByID
+                        and ForeverFarmPrices.PriceByID(14047)
+      local questRep = 0
+      for _, q in ipairs(rowData.questsLeft) do
+        if not q.cloth then questRep = questRep + (q.rep or 0) end
+      end
+      lines[#lines + 1] = GOLD .. "Nightsaber path (Darnassus Exalted):|r"
+      -- quests by zone
+      local byZone = {}
+      for _, q in ipairs(rowData.questsLeft) do
+        local z = q.zone or q.pickupZone or "?"
+        byZone[z] = (byZone[z] or 0) + (q.rep or 0)
+      end
+      local zones = {}
+      for z, r in pairs(byZone) do zones[#zones + 1] = { z, r } end
+      table.sort(zones, function(a, b) return a[2] > b[2] end)
+      local zparts = {}
+      for _, zr in ipairs(zones) do
+        zparts[#zparts + 1] = zr[1] .. " " .. zr[2]
+      end
+      lines[#lines + 1] = "  " .. PARCH .. "Quest rep left by zone: " ..
+        table.concat(zparts, " · ") .. "|r"
+      local function clothMath(label, repNeeded)
+        if not repNeeded or repNeeded <= 0 then return end
+        local afterQuests = math.max(0, repNeeded - questRep)
+        local stacksQ = math.ceil(afterQuests / 50)
+        local stacksAll = math.ceil(repNeeded / 50)
+        local costQ = runePrice and Money(stacksQ * 20 * runePrice) or "?"
+        local costAll = runePrice and Money(stacksAll * 20 * runePrice) or "?"
+        lines[#lines + 1] = string.format(
+          "  %s%s: quests first (%d rep) then %d runecloth stacks (%s); all-runecloth %d stacks (%s)|r",
+          PARCH, label, questRep, stacksQ, costQ, stacksAll, costAll)
+      end
+      clothMath("From current standing", rowData.toExalted)
+      clothMath("From start of Honored (33000 to Exalted)",
+                rowData.sid and rowData.sid <= 6 and 33000 or nil)
+      clothMath("From start of Revered (21000 to Exalted)",
+                rowData.sid and rowData.sid <= 7 and 21000 or nil)
+      lines[#lines + 1] = "  " .. MUTED ..
+        "Cloth: one-time donations wool/silk/mageweave/runecloth 60 each = 150 rep; " ..
+        "then Additional Runecloth repeatable 20 = 50 rep (Raedon Duskstriker, Darnassus).|r"
+      lines[#lines + 1] = "  " .. PARCH ..
+        "Epic Nightsaber ~90g + epic riding ~900g at Honored discount = ~990g total " ..
+        "(mount only ~90g if riding already trained).|r"
+    end
+    -- Mob farms
+    if fac.mobs and #fac.mobs > 0 then
+      lines[#lines + 1] = GOLD .. "Mob farms (rep/kill, cap = rep stops at):|r"
+      local curRank = rowData.sid and (rowData.sid - 1) or 3
+      local shown = 0
+      for _, m in ipairs(fac.mobs) do
+        if shown >= 6 then break end
+        shown = shown + 1
+        local kph, overlap = RepKph(m, rowData.charLevel)
+        local capped = curRank >= (m.cap or 7)
+        local goldNote = ""
+        if db.settings and db.settings.repGold and overlap then
+          local gph = FarmValue and FarmValue(overlap) or overlap.gph
+          goldNote = string.format(" · ~%.0fg/hr", gph or 0)
+        end
+        lines[#lines + 1] = string.format(
+          "  %s%s|r %s(lvl %d-%d, %s%s) +%d rep/kill to %s · ~%d rep/hr%s%s|r",
+          capped and MUTED or PARCH, m.name, MUTED, m.lo, m.hi, m.zone,
+          m.dungeon and ", dungeon" or "", m.rep,
+          STANDING_NAMES[(m.cap or 7) + 1] or "Exalted",
+          m.rep * kph, goldNote, capped and " [capped out]" or "")
+      end
+    end
+    -- Quests remaining, sorted per setting, rep prominent
+    if #rowData.questsLeft > 0 then
+      local qsort = (db.settings and db.settings.repQuestSort) or "rep"
+      lines[#lines + 1] = GOLD .. "Quests left (" .. #rowData.questsLeft ..
+        ", " .. rowData.questRepLeft .. " rep, sorted by " .. qsort .. "):|r"
+      local shown = 0
+      for _, q in ipairs(SortRepQuests(rowData.questsLeft)) do
+        if shown >= 12 then
+          lines[#lines + 1] = MUTED .. "  …and " ..
+            (#rowData.questsLeft - shown) .. " more|r"
+          break
+        end
+        shown = shown + 1
+        local line = string.format("  %s+%d rep|r %s%s|r %s(lvl %d%s%s)|r",
+          GOLD, q.rep or 0, PARCH, q.name, MUTED, q.questLevel or 0,
+          q.zone and (", " .. q.zone) or "",
+          q.cloth and (", one-time cloth") or "")
+        if q.pickup then
+          line = line .. string.format("\n      %sPickup: %s%s|r", MUTED,
+            q.pickup, q.pickupZone and (" · " .. q.pickupZone) or "")
+        end
+        lines[#lines + 1] = line
+      end
+    end
+    -- Turn-ins with cost per 100 rep
+    if fac.turnins and #fac.turnins > 0 then
+      lines[#lines + 1] = GOLD .. "Repeatable turn-ins:|r"
+      local shown = 0
+      for _, q in ipairs(fac.turnins) do
+        if shown >= 8 then break end
+        shown = shown + 1
+        local itemsText = ""
+        if q.items then
+          local parts = {}
+          for _, it in ipairs(q.items) do
+            parts[#parts + 1] = it.count .. "x " .. it.name
+          end
+          itemsText = table.concat(parts, " + ")
+        end
+        local cost = TurninCost(q)
+        local costText = ""
+        if cost and q.rep and q.rep > 0 then
+          costText = string.format(" · %s per turn-in, %s/100 rep",
+                                   Money(cost), Money(cost / q.rep * 100))
+        elseif q.items and #q.items > 0 then
+          costText = " · price unknown (scan AH)"
+        end
+        lines[#lines + 1] = string.format(
+          "  %s+%d rep|r %s%s|r %s%s%s|r",
+          GOLD, q.rep or 0, PARCH, q.name, MUTED,
+          itemsText ~= "" and (" — " .. itemsText) or "", costText)
+      end
+    end
+    lines[#lines + 1] = MUTED ..
+      "Rep values classic-baseline estimates; Forever may retune.|r"
+    local body = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    body:SetPoint("TOPLEFT", 14, -28)
+    body:SetWidth(472)
+    body:SetJustifyH("LEFT")
+    body:SetWordWrap(true)
+    body:SetText(table.concat(lines, "\n"))
+    local bodyH = #lines * 14
+    if body.GetStringHeight then
+      local sh = Safe(body.GetStringHeight, body)
+      if sh and sh > bodyH then bodyH = sh end
+    end
+    height = 28 + bodyH + 34
+    local anchor = nil
+    if rowData.bestMob and rowData.bestMob.coords
+       and #rowData.bestMob.coords > 0 then
+      local pins = GoldButton(row, "Farm pins", 90, 22)
+      pins:SetPoint("BOTTOMLEFT", 10, 8)
+      local m = rowData.bestMob
+      pins:SetScript("OnClick", function()
+        ShowPins({ name = m.name, zone = m.zone, kind = "open",
+                   coords = m.coords })
+      end)
+      anchor = pins
+    end
+    local hub = GoldButton(row, "Hub pins", 80, 22)
+    if anchor then hub:SetPoint("LEFT", anchor, "RIGHT", 6, 0)
+    else hub:SetPoint("BOTTOMLEFT", 10, 8) end
+    hub:SetScript("OnClick", function()
+      ShowPins({ name = fac.name .. " hub", zone = fac.hub,
+                 kind = "open", coords = { { fac.hubX, fac.hubY } } })
+    end)
+  end
+  row:SetHeight(height)
+  return row, height
+end
+
+local function BuildRepControls(parent, y)
+  local row = CreateFrame("Frame", nil, parent)
+  row:SetSize(500, 30)
+  row:SetPoint("TOPLEFT", 0, y)
+  local function btn(text, x, w, fn)
+    local b = GoldButton(row, text, w, 24)
+    b:SetPoint("TOPLEFT", x, -3)
+    b:SetScript("OnClick", fn)
+    return b
+  end
+  local sortMode = (db.settings and db.settings.repSort) or "closest"
+  btn("Sort: " .. (sortMode == "closest" and "Closest" or "Name"),
+      0, 110, function()
+        db.settings.repSort = sortMode == "closest" and "name" or "closest"
+        RefreshPanel()
+      end)
+  local qsort = (db.settings and db.settings.repQuestSort) or "rep"
+  local qlabel = qsort == "rep" and "Rep" or (qsort == "level" and "Level" or "Zone")
+  btn("Quest sort: " .. qlabel, 114, 140, function()
+    local order = { rep = "level", level = "zone", zone = "rep" }
+    db.settings.repQuestSort = order[qsort] or "rep"
+    RefreshPanel()
+  end)
+  local goldOn = db.settings and db.settings.repGold
+  btn(goldOn and "[Gold+Rep]" or "Gold+Rep", 258, 110, function()
+    db.settings.repGold = not goldOn
+    RefreshPanel()
+  end)
+  return row, 34
+end
+
+
 RefreshPanel = function()
   if not panel then return end
   local child = panel.scrollChild
   for _, r in ipairs(panel.rows or {}) do r:Hide(); r:SetParent(nil) end
   panel.rows = {}
-  local farms = (filterKind == "quests" or filterKind == "profs")
+  local farms = (filterKind == "quests" or filterKind == "profs" or filterKind == "reps")
                 and {} or FilteredFarms()
   local y = 0
   if filterKind == "profs" then
@@ -3368,6 +3801,16 @@ RefreshPanel = function()
     for i, r in ipairs(farms) do
       if i > 60 then break end
       local rowFrame, h = BuildProfRow(child, r, i, y)
+      panel.rows[#panel.rows + 1] = rowFrame
+      y = y - h - 4
+    end
+  elseif filterKind == "reps" then
+    local ctrl, ch = BuildRepControls(child, y)
+    panel.rows[#panel.rows + 1] = ctrl
+    y = y - ch - 4
+    farms = RepRows()
+    for i, r in ipairs(farms) do
+      local rowFrame, h = BuildRepRow(child, r, i, y)
       panel.rows[#panel.rows + 1] = rowFrame
       y = y - h - 4
     end
@@ -3417,6 +3860,8 @@ RefreshPanel = function()
     and (#farms .. (profView == "buy"
       and " unlearned recipes worth buying · profit x frequency (listed qty proxy)"
       or " known recipes craftable from your mats · craft vs sell raw"))
+    or filterKind == "reps"
+    and (#farms .. " factions · Darnassus featured (Nightsaber) · sorted by closest to next standing")
     or filterKind == "quests"
     and (#farms .. " dungeons with quests left · sorted by XP still available · all levels shown")
     or filterKind == "rotation"
@@ -3463,18 +3908,18 @@ local function CreatePanel()
                   { "dungeon", "Dungeon" }, { "mining", "Mining" },
                   { "herbalism", "Herbalism" }, { "skinning", "Skinning" },
                   { "rotation", "Rotation" },
-                  { "quests", "Quests" }, { "profs", "Profs" } }
+                  { "quests", "Quests" }, { "profs", "Profs" }, { "reps", "Reps" } }
   local x = 16
   f.filterBtns = {}
   for _, k in ipairs(kinds) do
-    local b = GoldButton(f, k[2], 50, 22)
+    local b = GoldButton(f, k[2], 46, 22)
     b:SetPoint("TOPLEFT", x, -56)
     local kind = k[1]
     b:SetScript("OnClick", function() filterKind = kind; RefreshPanel() end)
     f.filterBtns[kind] = b
-    x = x + 53
+    x = x + 49
   end
-  local shuffle = GoldButton(f, "Shuffle", 56, 22)
+  local shuffle = GoldButton(f, "Shuffle", 50, 22)
   shuffle:SetPoint("TOPLEFT", x, -56)
   shuffle:SetScript("OnClick", function()
     db.rotationSeed = (db.rotationSeed or 1) + 1
@@ -3676,7 +4121,8 @@ frame:SetScript("OnEvent", function(_, event, ...)
                        sessionMinutes = 60, priceSource = "auto",
                        useTomTom = false, navLock = false,
                        navScale = 1, questMyLevel = false,
-                       questHideDone = true, profFreqMin = 0, profFilter = "All" }
+                       questHideDone = true, profFreqMin = 0, profFilter = "All",
+                       repSort = "closest", repQuestSort = "rep", repGold = true }
     for k, v in pairs(defaults) do
       if db.settings[k] == nil then db.settings[k] = v end
     end
@@ -3710,7 +4156,7 @@ frame:SetScript("OnEvent", function(_, event, ...)
       WorldMapFrame:HookScript("OnShow", function() RefreshPins(false) end)
     end
     if db.currentMob then ApplyMacro(db.currentMob) end
-    Print("v0.7.0 loaded. /ffarm for the farm panel, /ffarm help for commands.")
+    Print("v0.8.0 loaded. /ffarm for the farm panel, /ffarm help for commands.")
 
   elseif event == "BANKFRAME_OPENED" then
     ScanBank()
@@ -3846,6 +4292,10 @@ SlashCmdList["FOREVERFARM"] = function(input)
     if rest:lower():match("^buy") then profView = "buy"
     elseif rest:lower():match("^craft") then profView = "craft" end
     filterKind = "profs"
+    if not panel then panel = CreatePanel() end
+    panel:Show(); RefreshPanel()
+  elseif cmd == "reps" or cmd == "rep" or cmd == "reputations" then
+    filterKind = "reps"
     if not panel then panel = CreatePanel() end
     panel:Show(); RefreshPanel()
   elseif cmd == "quests" then
@@ -4012,6 +4462,7 @@ SlashCmdList["FOREVERFARM"] = function(input)
     Print("  /ffarm — farm panel (ranked list, filters, settings)")
     Print("  /ffarm scan — re-read character info")
     Print("  /ffarm profs [buy|craft] — recipes worth buying / craft vs sell raw")
+    Print("  /ffarm reps — reputation guide (mobs/quests/turn-ins per faction)")
     Print("  /ffarm macro <mob> / target / button / hud / clear / classdebug / pins [off|force|debug|size small|medium|large]")
     Print("  /ffarm start [name] / stop / status / prices [auto|auctionator|ahledger] / opts marker|mark|pet")
     Print("Data saves to SavedVariables on logout/reload.")
