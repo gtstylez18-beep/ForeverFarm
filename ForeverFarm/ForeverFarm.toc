@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: ForeverFarm
-## Notes: Ranked farming companion for WoW Forever. Farm panel ranked for your class, professions, location and session length; character auto-read, target macros, session + loot tracking, map pins + gathering routes for every zone, navigation arrow + travel planner, SavedVariables export. Prices by AHledger. Dungeon quest tracker: XP still available per dungeon. Professions: recipes to get (AH/vendor/rep/quest/drop/trainer) + craft-vs-sell from your mats. Reputation guide: mobs/quests/turn-ins per faction, concise Darnassus summary. Tabbed panel (Farms/Quests/Reps/Profs/Settings) with dropdown filters, readable section/table expanded rows, resizable window.
+## Notes: Ranked farming companion for WoW Forever. Farm panel ranked for your class, professions, location and session length; character auto-read, target macros, session + loot tracking, map pins + gathering routes for every zone, navigation arrow + travel planner, SavedVariables export. Prices by AHledger. Dungeon quest tracker: XP still available per dungeon. Professions: recipes to get (AH/vendor/rep/quest/drop/trainer) + craft-vs-sell from your mats. Reputation guide: mobs/quests/turn-ins per faction, concise Darnassus summary. Tabbed panel (Farms/Quests/Reps/Profs/Settings) with dropdown filters, readable section/table expanded rows, resizable window, polished typography with item icons.
 ## Author: ForeverFarm contributors
-## Version: 0.9.9
+## Version: 1.0.0
 ## OptionalDeps: AHledger, Auctionator
 ## SavedVariables: ForeverFarmDB
 ForeverFarmCore.lua

@@ -617,6 +617,11 @@ function P.Refresh(mode)
   return P.Init(mode or P.mode or "auto")
 end
 
+-- Name -> item ID for bundled farm items (icons/quality in UI).
+function P.ItemIDByName(name)
+  return name and ITEM_ID[name] or nil
+end
+
 function P.CurrentByName(name)
   return currentByName[name] or bakedByName[name]
 end

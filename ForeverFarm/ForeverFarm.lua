@@ -1,4 +1,4 @@
--- ForeverFarm v0.9.9 — ranked farming
+-- ForeverFarm v1.0.0 — ranked farming
 -- companion addon for WoW Forever.
 -- Dashboard = brain (prices, rankings). This addon = hands + eyes:
 --   * character auto-read (class/professions/recipes/stats/gear/gold/bags/rep)
@@ -56,6 +56,71 @@ local function Safe(fn, ...)
   if not fn then return nil end
   local ok, a, b, c, d, e, f, g, h = pcall(fn, ...)
   if ok then return a, b, c, d, e, f, g, h end
+  return nil
+end
+
+
+-- v1.0.0 visual polish: one typography system everywhere.
+-- Friz Quadrata (the WoW UI face) for prose/headers, Arial Narrow
+-- for right-aligned numeric columns (tabular-looking digits),
+-- soft drop shadows so text sits on the stone instead of floating,
+-- gold/parchment/muted hierarchy matching the inline color codes.
+-- Single table: main chunk is near Lua's 200-local limit.
+local FF = {
+  FONT = "Fonts\\FRIZQT__.TTF",
+  NUM_FONT = "Fonts\\ARIALN.TTF",
+  GOLD_RGB = { 1, 0.82, 0 },
+  PARCH_RGB = { 0.91, 0.86, 0.75 },
+  MUTED_RGB = { 0.62, 0.56, 0.44 },
+  GREEN = "|cff1eff00",
+}
+
+function FF.StyleText(fs, size, color, numeric)
+  if not fs then return fs end
+  if fs.SetFont then
+    Safe(fs.SetFont, fs, numeric and FF.NUM_FONT or FF.FONT,
+         size or 12, "")
+  end
+  if fs.SetShadowOffset then Safe(fs.SetShadowOffset, fs, 1, -1) end
+  if fs.SetShadowColor then Safe(fs.SetShadowColor, fs, 0, 0, 0, 0.85) end
+  if fs.SetSpacing then Safe(fs.SetSpacing, fs, 2) end
+  if color and fs.SetTextColor then
+    fs:SetTextColor(color[1], color[2], color[3], 1)
+  end
+  return fs
+end
+
+function FF.ColorTexture(tex, r, g, b, a)
+  if not tex then return tex end
+  if tex.SetColorTexture then
+    local ok = pcall(tex.SetColorTexture, tex, r, g, b, a)
+    if ok then return tex end
+  end
+  tex:SetTexture("Interface\\Buttons\\WHITE8X8")
+  if tex.SetVertexColor then tex:SetVertexColor(r, g, b, a) end
+  return tex
+end
+
+-- 1px gold hairline divider (visual only, never intercepts clicks).
+function FF.Hairline(parent, x, y, w, alpha)
+  local tex = parent:CreateTexture(nil, "ARTWORK")
+  tex:SetSize(w or 100, 1)
+  tex:SetPoint("TOPLEFT", x or 0, y or 0)
+  FF.ColorTexture(tex, 1, 0.82, 0, alpha or 0.28)
+  return tex
+end
+
+function FF.ItemIconTexture(itemID)
+  if not itemID then return nil end
+  local fn = (C_Item and C_Item.GetItemIconByID) or GetItemIcon
+  if fn then
+    local icon = Safe(fn, itemID)
+    if icon then return icon end
+  end
+  if GetItemInfo then
+    local _, _, _, _, _, _, _, _, _, icon = Safe(GetItemInfo, itemID)
+    return icon
+  end
   return nil
 end
 
@@ -312,16 +377,63 @@ local function StyleFrame(f)
     f:SetBackdrop({
       bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background-Dark",
       edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Gold-Border",
-      tile = true, tileSize = 32, edgeSize = 24,
-      insets = { left = 6, right = 6, top = 6, bottom = 6 },
+      tile = true, tileSize = 64, edgeSize = 28,
+      insets = { left = 8, right = 8, top = 8, bottom = 8 },
     })
+    if f.SetBackdropColor then f:SetBackdropColor(0.88, 0.80, 0.68, 1) end
+    if f.SetBackdropBorderColor then
+      f:SetBackdropBorderColor(1, 0.82, 0.35, 0.95)
+    end
   end
 end
 
+FF.BUTTON_ICONS = {
+  ["Start Farm"] = "Interface\Icons\INV_Misc_Coin_01",
+  ["Macro"] = "Interface\Icons\INV_Misc_QuestionMark",
+  ["Pins"] = "Interface\Icons\INV_Misc_Map_01",
+  ["Route"] = "Interface\Icons\INV_Misc_Map_01",
+  ["Clear map"] = "Interface\Icons\INV_Misc_Map_01",
+  ["Entrance pins"] = "Interface\Icons\INV_Misc_Map_01",
+  ["Farm pins"] = "Interface\Icons\INV_Misc_Map_01",
+  ["Hub pins"] = "Interface\Icons\INV_Misc_Map_01",
+  ["Refresh prices"] = "Interface\Icons\INV_Misc_Coin_02",
+  ["Shuffle"] = "Interface\Icons\Ability_Rogue_Sprint",
+}
 local function GoldButton(parent, text, w, h)
   local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
   b:SetSize(w or 90, h or 22)
   b:SetText(text)
+  local fs = b.GetFontString and Safe(b.GetFontString, b)
+  if fs then FF.StyleText(fs, 12, FF.PARCH_RGB) end
+  local icon = FF.BUTTON_ICONS[text]
+  if not icon and text and text:sub(1, 6) == "Pins: " then
+    icon = FF.BUTTON_ICONS["Pins"]
+  end
+  if not icon and text and text:sub(1, 8) == "Show all" then
+    icon = "Interface\Icons\INV_Misc_Note_01"
+  end
+  if icon and (w or 90) >= 70 then
+    local tex = b:CreateTexture(nil, "OVERLAY")
+    tex:SetSize(14, 14)
+    tex:SetPoint("LEFT", 7, 0)
+    tex:SetTexture(icon)
+    if tex.SetTexCoord then tex:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
+    if fs then
+      fs:ClearAllPoints()
+      fs:SetPoint("LEFT", 24, 0)
+      fs:SetPoint("RIGHT", -4, 0)
+      fs:SetJustifyH("CENTER")
+      if fs.SetJustifyV then Safe(fs.SetJustifyV, fs, "MIDDLE") end
+    end
+  end
+  b:SetScript("OnEnter", function(self)
+    local f2 = self.GetFontString and Safe(self.GetFontString, self)
+    if f2 and f2.SetTextColor then f2:SetTextColor(1, 0.82, 0, 1) end
+  end)
+  b:SetScript("OnLeave", function(self)
+    local f2 = self.GetFontString and Safe(self.GetFontString, self)
+    if f2 then FF.StyleText(f2, 12, FF.PARCH_RGB) end
+  end)
   return b
 end
 
@@ -382,6 +494,7 @@ local function CreateTargetButton()
   b:SetAttribute("macrotext", "/targetenemy")
   StyleFrame(b)
   local label = b:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  FF.StyleText(label, 13, FF.GOLD_RGB)
   label:SetPoint("CENTER"); label:SetText("ForeverFarm: no mob set")
   b.label = label
   b:Hide()
@@ -2062,9 +2175,11 @@ local function CreateHUD()
   f:SetScript("OnDragStart", function(self) self:StartMoving() end)
   f:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
   StyleFrame(f)
-  local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+  FF.StyleText(title, 14, FF.GOLD_RGB)
   title:SetPoint("TOPLEFT", 12, -10); title:SetText(GOLD .. "ForeverFarm Session|r")
-  local text = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  local text = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+  FF.StyleText(text, 12, FF.PARCH_RGB)
   text:SetPoint("TOPLEFT", 12, -30); text:SetPoint("TOPRIGHT", -12, -30)
   text:SetJustifyH("LEFT"); text:SetWordWrap(true)
   if text.SetSpacing then Safe(text.SetSpacing, text, 2) end
@@ -2072,7 +2187,8 @@ local function CreateHUD()
   local tb = CreateFrame("Button", nil, f, "SecureActionButtonTemplate,UIPanelButtonTemplate")
   tb:SetSize(230, 24); tb:SetPoint("BOTTOM", 0, 12)
   tb:SetAttribute("type", "macro"); tb:SetAttribute("macrotext", "/targetenemy")
-  local tl = tb:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  local tl = tb:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  FF.StyleText(tl, 12, FF.PARCH_RGB)
   tl:SetPoint("CENTER"); tl:SetText("Target")
   tb.label = tl
   f.targetBtn = tb
@@ -2575,11 +2691,8 @@ local function PanelContentWidth()
 end
 
 local function DetailFont(fs, size)
-  if fs and fs.GetFont and fs.SetFont then
-    local font, _, flags = fs:GetFont()
-    if font then Safe(fs.SetFont, fs, font, size, flags) end
-  end
-  if fs and fs.SetSpacing then Safe(fs.SetSpacing, fs, 2) end
+  return FF.StyleText(fs, size or 12,
+                   (size or 12) <= 11 and FF.MUTED_RGB or FF.PARCH_RGB)
 end
 
 local function DetailEstHeight(text, width, size)
@@ -2597,6 +2710,38 @@ end
 -- expandedName at click time (not a captured flag, which went stale
 -- if a rebuild was interrupted -> row could swap but never collapse),
 -- and the header sits above all detail frames so nothing covers it.
+-- v1.0.0 row chrome: warm stone rows, gold border + left accent
+-- bar when expanded, hover lift on the header strip.
+FF.StyleRow = function(row, expanded, featured)
+  if row.SetBackdrop then
+    row:SetBackdrop({ bgFile = "Interface\Tooltips\UI-Tooltip-Background",
+                      edgeFile = "Interface\Tooltips\UI-Tooltip-Border",
+                      edgeSize = 12,
+                      insets = { left = 3, right = 3, top = 3, bottom = 3 } })
+  end
+  local base = expanded and { 0.17, 0.13, 0.05, 0.96 }
+    or featured and { 0.11, 0.10, 0.04, 0.95 }
+    or { 0.06, 0.05, 0.035, 0.88 }
+  local hover = expanded and { 0.21, 0.16, 0.06, 0.98 }
+    or { 0.11, 0.085, 0.04, 0.94 }
+  row._ffBase, row._ffHover = base, hover
+  if row.SetBackdropColor then
+    row:SetBackdropColor(base[1], base[2], base[3], base[4])
+  end
+  if row.SetBackdropBorderColor then
+    if expanded then row:SetBackdropBorderColor(1, 0.82, 0, 0.55)
+    else row:SetBackdropBorderColor(0.62, 0.56, 0.44, 0.28) end
+  end
+  if expanded then
+    local accent = row:CreateTexture(nil, "OVERLAY")
+    accent:SetWidth(3)
+    accent:SetPoint("TOPLEFT", 1, -2)
+    accent:SetPoint("BOTTOMLEFT", 1, 2)
+    FF.ColorTexture(accent, 1, 0.82, 0, 0.9)
+  end
+  return row
+end
+
 local function MakeRowHeader(row, key)
   local headerBtn = CreateFrame("Button", nil, row)
   headerBtn:SetPoint("TOPLEFT", 0, 0)
@@ -2614,6 +2759,18 @@ local function MakeRowHeader(row, key)
     else expandedName = key end
     RefreshPanel()
   end)
+  headerBtn:SetScript("OnEnter", function()
+    local c = row._ffHover
+    if c and row.SetBackdropColor then
+      row:SetBackdropColor(c[1], c[2], c[3], c[4])
+    end
+  end)
+  headerBtn:SetScript("OnLeave", function()
+    local c = row._ffBase
+    if c and row.SetBackdropColor then
+      row:SetBackdropColor(c[1], c[2], c[3], c[4])
+    end
+  end)
   return headerBtn
 end
 
@@ -2628,16 +2785,26 @@ local function NewDetail(row, key)
     band:SetSize(self.inner, 24)
     band:SetPoint("TOPLEFT", 10, self.y)
     if band.SetBackdrop then
-      band:SetBackdrop({ bgFile = "Interface\Tooltips\UI-Tooltip-Background" })
-      band:SetBackdropColor(0.23, 0.17, 0.06, 0.95)
+      band:SetBackdrop({ bgFile = "Interface\Tooltips\UI-Tooltip-Background",
+                         edgeFile = "Interface\Tooltips\UI-Tooltip-Border",
+                         edgeSize = 8,
+                         insets = { left = 2, right = 2, top = 2, bottom = 2 } })
+      band:SetBackdropColor(0.20, 0.14, 0.04, 0.92)
+      if band.SetBackdropBorderColor then
+        band:SetBackdropBorderColor(1, 0.82, 0, 0.35)
+      end
     end
-    local fs = band:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    DetailFont(fs, 13)
-    fs:SetPoint("LEFT", 8, 0)
+    local tick = band:CreateTexture(nil, "OVERLAY")
+    tick:SetSize(3, 16)
+    tick:SetPoint("LEFT", 4, 0)
+    FF.ColorTexture(tick, 1, 0.82, 0, 0.95)
+    local fs = band:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    FF.StyleText(fs, 13, FF.GOLD_RGB)
+    fs:SetPoint("LEFT", 13, 0)
     fs:SetPoint("RIGHT", -8, 0)
     fs:SetJustifyH("LEFT"); fs:SetWordWrap(false)
     if fs.SetMaxLines then Safe(fs.SetMaxLines, fs, 1) end
-    fs:SetText(GOLD .. title .. "|r")
+    fs:SetText(GOLD .. "» " .. title:upper() .. "|r")
     self.y = self.y - 29
     self.zebra = false
   end
@@ -2648,7 +2815,7 @@ local function NewDetail(row, key)
     DetailFont(dot, size)
     dot:SetPoint("TOPLEFT", 14, self.y - 2)
     dot:SetText(GOLD .. "•|r")
-    local fs = self.row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    local fs = self.row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     DetailFont(fs, size)
     fs:SetPoint("TOPLEFT", 28, self.y - 2)
     fs:SetWidth(self.inner - 24)
@@ -2661,11 +2828,12 @@ local function NewDetail(row, key)
     self.y = self.y - h - 2
   end
   function d:Note(text) self:Bullet(text, 11) end
-  function d:Table(left, right, rightWidth)
+  function d:Table(left, right, rightWidth, iconID)
     rightWidth = rightWidth or 132
     local leftWidth = math.max(160, self.inner - rightWidth - 24)
-    local h = math.max(20,
-      DetailEstHeight(left, leftWidth, 12) + 6,
+    local icon = FF.ItemIconTexture(iconID)
+    local h = math.max(icon and 23 or 20,
+      DetailEstHeight(left, leftWidth - (icon and 22 or 0), 12) + 6,
       DetailEstHeight(right, rightWidth, 12) + 6)
     if self.zebra then
       local band = CreateFrame("Frame", nil, self.row, "BackdropTemplate")
@@ -2674,18 +2842,26 @@ local function NewDetail(row, key)
       band:SetPoint("TOPLEFT", 10, self.y)
       if band.SetBackdrop then
         band:SetBackdrop({ bgFile = "Interface\Tooltips\UI-Tooltip-Background" })
-        band:SetBackdropColor(1, 1, 1, 0.055)
+        band:SetBackdropColor(1, 0.9, 0.6, 0.045)
       end
     end
     self.zebra = not self.zebra
-    local lfs = self.row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    FF.Hairline(self.row, 12, self.y - h, self.inner - 4, 0.10)
+    if icon then
+      local tex = self.row:CreateTexture(nil, "OVERLAY")
+      tex:SetSize(18, 18)
+      tex:SetPoint("TOPLEFT", 14, self.y - 2)
+      tex:SetTexture(icon)
+      if tex.SetTexCoord then tex:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
+    end
+    local lfs = self.row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     DetailFont(lfs, 12)
-    lfs:SetPoint("TOPLEFT", 16, self.y - 3)
-    lfs:SetWidth(leftWidth)
+    lfs:SetPoint("TOPLEFT", icon and 38 or 16, self.y - 3)
+    lfs:SetWidth(leftWidth - (icon and 22 or 0))
     lfs:SetJustifyH("LEFT"); lfs:SetWordWrap(true)
     lfs:SetText(left)
-    local rfs = self.row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    DetailFont(rfs, 12)
+    local rfs = self.row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    FF.StyleText(rfs, 13, FF.GOLD_RGB, true)
     rfs:SetPoint("TOPRIGHT", -16, self.y - 3)
     rfs:SetWidth(rightWidth)
     rfs:SetJustifyH("RIGHT"); rfs:SetWordWrap(true)
@@ -2730,18 +2906,13 @@ local function BuildRow(parent, farm, rank, y)
   local row = CreateFrame("Button", nil, parent, "BackdropTemplate")
   row:SetSize(PanelContentWidth(), expanded and 0 or 26)  -- height set below when expanded
   row:SetPoint("TOPLEFT", 0, y)
-  if row.SetBackdrop then
-    row:SetBackdrop({ bgFile = "Interface\Tooltips\UI-Tooltip-Background",
-                      edgeFile = "Interface\Tooltips\UI-Tooltip-Border",
-                      edgeSize = 10, insets = { left = 3, right = 3, top = 3, bottom = 3 } })
-    if expanded then row:SetBackdropColor(0.16, 0.12, 0.05, 0.95)
-    else row:SetBackdropColor(0.05, 0.04, 0.03, 0.85) end
-  end
+  FF.StyleRow(row, expanded)
   -- v0.3.4: explicit header strip owns the expand/collapse click.
   -- (Whole-row OnClick proved unreliable once expanded - child
   -- buttons/body covered it and stale rows could linger on top.)
   local headerBtn = MakeRowHeader(row, farm.name)
   local head = headerBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  FF.StyleText(head, 13, FF.PARCH_RGB)
   head:SetPoint("TOPLEFT", 10, -6)
   -- Reserve a fixed right column for the g/hr value so long titles
   -- truncate (ellipsis) instead of running underneath it.
@@ -2766,6 +2937,7 @@ local function BuildRow(parent, farm, rank, y)
       (eff.travelHeavy and (" · travel-heavy for " .. eff.sessionMin .. "m") or "")))
   end
   local gph = headerBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  FF.StyleText(gph, 13, FF.GOLD_RGB, true)
   gph:SetPoint("TOPRIGHT", -10, -6)
   gph:SetWidth(78)
   gph:SetJustifyH("RIGHT")
@@ -2830,13 +3002,29 @@ local function BuildRow(parent, farm, rank, y)
       local limit = DetailLimit(d.key, #farm.drops, 10)
       for i = 1, limit do
         local drop = farm.drops[i]
-        local quality = 1
-        if drop.price and drop.price >= 100000 then quality = 4
-        elseif drop.price and drop.price >= 20000 then quality = 3
-        elseif drop.price and drop.price >= 5000 then quality = 2 end
-        d:Table(string.format("|c%s%s|r", RARITY[quality], drop.name),
-          string.format("%s%.2g%%|r %s· %s|r",
-            PARCH, drop.chance or 0, MUTED, Money(drop.price)), 150)
+        local dropID = drop.id or (ForeverFarmPrices
+          and ForeverFarmPrices.ItemIDByName
+          and ForeverFarmPrices.ItemIDByName(drop.name))
+        local quality = nil
+        if dropID then
+          local qfn = C_Item and C_Item.GetItemQualityByID
+          if qfn then quality = Safe(qfn, dropID) end
+          if not quality and GetItemInfo then
+            local _, _, q = Safe(GetItemInfo, dropID)
+            quality = q
+          end
+        end
+        if not quality then
+          quality = 1
+          if drop.price and drop.price >= 100000 then quality = 4
+          elseif drop.price and drop.price >= 20000 then quality = 3
+          elseif drop.price and drop.price >= 5000 then quality = 2 end
+        end
+        d:Table(string.format("|c%s%s|r",
+            RARITY[quality] or RARITY[1], drop.name),
+          string.format("%s%.2g%%|r %s·|r %s%s|r",
+            PARCH, drop.chance or 0, MUTED, GOLD, Money(drop.price)),
+          150, dropID)
       end
       d:ShowAll(#farm.drops, limit, "drops")
     end
@@ -2848,7 +3036,9 @@ local function BuildRow(parent, farm, rank, y)
         local c = counts[i]
         d:Table(PARCH .. c.name .. "|r",
           string.format("%s%d pts|r %s· ~%s/node|r",
-            PARCH, c.count, MUTED, Money(c.val)), 170)
+            PARCH, c.count, MUTED, Money(c.val)), 170,
+          ForeverFarmPrices and ForeverFarmPrices.ItemIDByName
+            and ForeverFarmPrices.ItemIDByName(c.name))
       end
       d:ShowAll(#counts, limit, "node types", d.key .. ":nodes")
       d:Section("Route")
@@ -2869,7 +3059,9 @@ local function BuildRow(parent, farm, rank, y)
       local sk = farm.skin
       d:Section("Skinning")
       d:Table(PARCH .. sk.leather .. " ~" .. string.format("%.1f", sk.qty) .. "|r",
-        GOLD .. Money(sk.price) .. "|r", 130)
+        GOLD .. Money(sk.price) .. "|r", 130,
+        ForeverFarmPrices and ForeverFarmPrices.ItemIDByName
+          and ForeverFarmPrices.ItemIDByName(sk.leather))
       d:Bullet(MUTED .. sk.hide .. " " .. sk.hideChance .. "%" ..
         (sk.extra and (" · " .. sk.extra .. " " .. sk.extraChance .. "%") or "") .. "|r", 11)
     end
@@ -2879,7 +3071,7 @@ local function BuildRow(parent, farm, rank, y)
     if stack.skin > 0 then
       d:Table(PARCH .. "Skinning|r " .. MUTED .. "(~" ..
           math.floor(stack.effKph + 0.5) .. " kills/hr incl. skin time)|r",
-        GOLD .. string.format("+%.1fg/hr|r", stack.skin))
+        FF.GREEN .. string.format("+%.1fg/hr|r", stack.skin))
     elseif stack.skinPotential > 0 then
       d:Table(MUTED .. "Skinning potential (" ..
           (KnowsProfession("Skinning") and "toggle off"
@@ -2889,7 +3081,7 @@ local function BuildRow(parent, farm, rank, y)
     if stack.nodes > 0 then
       d:Table(PARCH .. "Nearby " .. (stack.nodeProf or "") ..
           " nodes|r " .. MUTED .. "(opportunistic, est.)|r",
-        GOLD .. string.format("+%.1fg/hr|r", stack.nodes))
+        FF.GREEN .. string.format("+%.1fg/hr|r", stack.nodes))
     end
     d:Table(GOLD .. "Total at farm|r",
       GOLD .. string.format("%.1fg/hr|r", totalValue))
@@ -3001,15 +3193,10 @@ local function BuildQuestRow(parent, rowData, rank, y)
   local row = CreateFrame("Button", nil, parent, "BackdropTemplate")
   row:SetSize(PanelContentWidth(), 26)
   row:SetPoint("TOPLEFT", 0, y)
-  if row.SetBackdrop then
-    row:SetBackdrop({ bgFile = "Interface\Tooltips\UI-Tooltip-Background",
-                      edgeFile = "Interface\Tooltips\UI-Tooltip-Border",
-                      edgeSize = 10, insets = { left = 3, right = 3, top = 3, bottom = 3 } })
-    if expanded then row:SetBackdropColor(0.16, 0.12, 0.05, 0.95)
-    else row:SetBackdropColor(0.05, 0.04, 0.03, 0.85) end
-  end
+  FF.StyleRow(row, expanded)
   local headerBtn = MakeRowHeader(row, "quests:" .. d.name)
   local head = headerBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  FF.StyleText(head, 13, FF.PARCH_RGB)
   head:SetPoint("TOPLEFT", 10, -6)
   head:SetPoint("TOPRIGHT", -112, -6)
   head:SetJustifyH("LEFT")
@@ -3019,6 +3206,7 @@ local function BuildQuestRow(parent, rowData, rank, y)
     GOLD, expanded and "▾" or "▸", rank, PARCH, d.name, MUTED,
     d.minLevel, d.maxLevel, rowData.remaining, rowData.total))
   local val = headerBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  FF.StyleText(val, 13, FF.GOLD_RGB, true)
   val:SetPoint("TOPRIGHT", -10, -6)
   val:SetWidth(98)
   val:SetJustifyH("RIGHT")
@@ -3800,15 +3988,10 @@ local function BuildProfRow(parent, rowData, rank, y)
   local row = CreateFrame("Button", nil, parent, "BackdropTemplate")
   row:SetSize(PanelContentWidth(), 26)
   row:SetPoint("TOPLEFT", 0, y)
-  if row.SetBackdrop then
-    row:SetBackdrop({ bgFile = "Interface\Tooltips\UI-Tooltip-Background",
-                      edgeFile = "Interface\Tooltips\UI-Tooltip-Border",
-                      edgeSize = 10, insets = { left = 3, right = 3, top = 3, bottom = 3 } })
-    if expanded then row:SetBackdropColor(0.16, 0.12, 0.05, 0.95)
-    else row:SetBackdropColor(0.05, 0.04, 0.03, 0.85) end
-  end
+  FF.StyleRow(row, expanded)
   local headerBtn = MakeRowHeader(row, key)
   local head = headerBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  FF.StyleText(head, 13, FF.PARCH_RGB)
   head:SetPoint("TOPLEFT", 10, -6)
   head:SetPoint("TOPRIGHT", -112, -6)
   head:SetJustifyH("LEFT")
@@ -3838,6 +4021,7 @@ local function BuildProfRow(parent, rowData, rank, y)
   head:SetText(string.format("%s%s #%d|r %s%s|r %s· %s|r",
     GOLD, expanded and "▾" or "▸", rank, PARCH, rec.name, MUTED, sub))
   local val = headerBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  FF.StyleText(val, 13, FF.GOLD_RGB, true)
   val:SetPoint("TOPRIGHT", -10, -6)
   val:SetWidth(98)
   val:SetJustifyH("RIGHT")
@@ -3859,7 +4043,8 @@ local function BuildProfRow(parent, rowData, rank, y)
     if profView == "buy" then
       d:Section("Summary")
       d:Table(PARCH .. "Makes|r",
-        PARCH .. ItemName(rec.product) .. " x" .. rec.qty .. "|r", 190)
+        PARCH .. ItemName(rec.product) .. " x" .. rec.qty .. "|r", 190,
+        rec.product)
       if rowData.profit then
         d:Table(PARCH .. "Sells after cut|r", GOLD .. Money(rowData.outVal) .. "|r")
         d:Table(PARCH .. "Mat cost|r", PARCH .. Money(rowData.matCost) .. "|r")
@@ -3872,13 +4057,13 @@ local function BuildProfRow(parent, rowData, rank, y)
       for i = 1, limit do
         local b = rowData.breakdown[i]
         d:Table(PARCH .. ItemName(b.id) .. " x" .. b.qty .. "|r",
-          PARCH .. Money(b.unit) .. "|r " .. MUTED .. "each|r", 150)
+          PARCH .. Money(b.unit) .. "|r " .. MUTED .. "each|r", 150, b.id)
       end
       d:ShowAll(#(rowData.breakdown or {}), limit, "materials")
       if not rowData.breakdown then
         for _, rg in ipairs(rec.reagents) do
           d:Table(PARCH .. ItemName(rg[1]) .. " x" .. rg[2] .. "|r",
-            MUTED .. "price ?|r", 150)
+            MUTED .. "price ?|r", 150, rg[1])
         end
       end
       d:Section("Frequency")
@@ -3888,7 +4073,7 @@ local function BuildProfRow(parent, rowData, rank, y)
       d:Section("How to get it")
       if rec.schematic then
         d:Table(PARCH .. "AH schematic|r",
-          PARCH .. ItemName(rec.schematic) .. "|r", 220)
+          PARCH .. ItemName(rec.schematic) .. "|r", 220, rec.schematic)
         if rowData.schematicPrice then
           d:Table(PARCH .. "Recipe price (active scan)|r",
             GOLD .. "~" .. Money(rowData.schematicPrice) .. "|r"
@@ -3935,7 +4120,7 @@ local function BuildProfRow(parent, rowData, rank, y)
           (rowData.bankUsed and "+bank" or "") .. ")|r", 190)
       d:Table(PARCH .. "Output|r",
         PARCH .. ItemName(rec.product) .. " x" ..
-          (rec.qty * rowData.crafts) .. "|r", 190)
+          (rec.qty * rowData.crafts) .. "|r", 190, rec.product)
       d:Table(PARCH .. "Output value|r",
         GOLD .. (rowData.outTotal and Money(rowData.outTotal) or "?") .. "|r")
       d:Table(PARCH .. "Mats sell raw|r", PARCH .. Money(rowData.matRawValue) .. "|r")
@@ -3944,7 +4129,7 @@ local function BuildProfRow(parent, rowData, rank, y)
       for i = 1, limit do
         local b = rowData.breakdown[i]
         d:Table(PARCH .. ItemName(b.id) .. " x" .. b.qty .. "|r",
-          PARCH .. Money(b.unit) .. "|r " .. MUTED .. "raw each|r", 150)
+          PARCH .. Money(b.unit) .. "|r " .. MUTED .. "raw each|r", 150, b.id)
       end
       d:ShowAll(#rowData.breakdown, limit, "materials")
       d:Section("Demand")
@@ -4131,14 +4316,7 @@ local function BuildRepRow(parent, rowData, rank, y)
   local row = CreateFrame("Button", nil, parent, "BackdropTemplate")
   row:SetSize(PanelContentWidth(), 26)
   row:SetPoint("TOPLEFT", 0, y)
-  if row.SetBackdrop then
-    row:SetBackdrop({ bgFile = "Interface\Tooltips\UI-Tooltip-Background",
-                      edgeFile = "Interface\Tooltips\UI-Tooltip-Border",
-                      edgeSize = 10, insets = { left = 3, right = 3, top = 3, bottom = 3 } })
-    if expanded then row:SetBackdropColor(0.16, 0.12, 0.05, 0.95)
-    elseif fac.featured then row:SetBackdropColor(0.10, 0.10, 0.04, 0.95)
-    else row:SetBackdropColor(0.05, 0.04, 0.03, 0.85) end
-  end
+  FF.StyleRow(row, expanded, fac.featured)
   local headerBtn = MakeRowHeader(row, "reps:" .. fac.name)
   local standingText = "standing unknown"
   if rowData.sid then
@@ -4150,6 +4328,7 @@ local function BuildRepRow(parent, rowData, rank, y)
     end
   end
   local head = headerBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  FF.StyleText(head, 13, FF.PARCH_RGB)
   head:SetPoint("TOPLEFT", 10, -6)
   head:SetPoint("TOPRIGHT", -132, -6)
   head:SetJustifyH("LEFT")
@@ -4159,6 +4338,7 @@ local function BuildRepRow(parent, rowData, rank, y)
     GOLD, expanded and "▾" or "▸", rank, PARCH, fac.name,
     fac.featured and " ★" or "", MUTED, standingText))
   local val = headerBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  FF.StyleText(val, 13, FF.GOLD_RGB, true)
   val:SetPoint("TOPRIGHT", -10, -6)
   val:SetWidth(118)
   val:SetJustifyH("RIGHT")
@@ -4365,7 +4545,8 @@ local function SettingCheck(parent, x, y, key, label)
       end
     end
   end)
-  local lbl = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  local lbl = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+  FF.StyleText(lbl, 12, FF.PARCH_RGB)
   lbl:SetPoint("LEFT", cb, "RIGHT", 0, 0)
   lbl:SetText(PARCH .. label .. "|r")
   return cb
@@ -4380,7 +4561,7 @@ local function SettingsTextBlock(parent, y, title, lines)
   DetailFont(head, 13)
   head:SetPoint("TOPLEFT", 10, -4)
   head:SetText(GOLD .. title .. "|r")
-  local body = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  local body = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
   DetailFont(body, 12)
   body:SetPoint("TOPLEFT", 10, -26)
   body:SetWidth(width - 20)
@@ -4446,8 +4627,8 @@ local function BuildSettingsRows(child)
     local width = PanelContentWidth()
     row:SetSize(width, gh)
     row:SetPoint("TOPLEFT", 0, y)
-    local head = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    DetailFont(head, 13)
+    local head = row:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    FF.StyleText(head, 13, FF.GOLD_RGB)
     head:SetPoint("TOPLEFT", 10, -4)
     head:SetText(GOLD .. g[1] .. "|r")
     for i, sd in ipairs(g[2]) do
@@ -4474,7 +4655,7 @@ local function BuildSettingsRows(child)
   r, h = SettingsTextBlock(child, y, "Prices & data", priceLines)
   rows[#rows + 1] = r; y = y - h - 6
 
-  local version = "0.9.9"
+  local version = "1.0.0"
   if GetAddOnMetadata then
     version = Safe(GetAddOnMetadata, ADDON, "Version") or version
   end
@@ -4508,12 +4689,17 @@ RefreshPanel = function()
   if panel.tabBtns then
     for tab, b in pairs(panel.tabBtns) do
       local label = tab:sub(1, 1):upper() .. tab:sub(2)
-      b:SetText(panelTab == tab and ("[ " .. label .. " ]") or label)
+      b:SetText(label)
       local fs = b:GetFontString()
-      if fs and fs.SetTextColor then
-        if panelTab == tab then fs:SetTextColor(1, 0.82, 0)
-        else fs:SetTextColor(0.91, 0.86, 0.75) end
+      if fs then
+        FF.StyleText(fs, 13, panelTab == tab and FF.GOLD_RGB or FF.MUTED_RGB)
       end
+      if b.accent then
+        if panelTab == tab then b.accent:Show() else b.accent:Hide() end
+      end
+      if panelTab == tab then
+        if b.LockHighlight then Safe(b.LockHighlight, b) end
+      elseif b.UnlockHighlight then Safe(b.UnlockHighlight, b) end
     end
   end
   if panel.controlFrames then
@@ -4561,7 +4747,8 @@ RefreshPanel = function()
           edgeSize = 10, insets = { left = 3, right = 3, top = 3, bottom = 3 } })
         banner:SetBackdropColor(0.16, 0.10, 0.02, 0.95)
       end
-      local bt = banner:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+      local bt = banner:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+      FF.StyleText(bt, 12, FF.PARCH_RGB)
       bt:SetPoint("TOPLEFT", 10, -6)
       bt:SetPoint("TOPRIGHT", -10, -6)
       bt:SetJustifyH("LEFT")
@@ -4641,11 +4828,17 @@ local function CreatePanel()
   f:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
   f:SetFrameStrata("DIALOG")
   StyleFrame(f)
-
+  local headerBand = f:CreateTexture(nil, "ARTWORK")
+  headerBand:SetPoint("TOPLEFT", 10, -10)
+  headerBand:SetPoint("TOPRIGHT", -10, -10)
+  headerBand:SetHeight(42)
+  FF.ColorTexture(headerBand, 0.10, 0.07, 0.02, 0.55)
   local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+  FF.StyleText(title, 16, FF.GOLD_RGB)
   title:SetPoint("TOPLEFT", 16, -14)
   title:SetText(GOLD .. "ForeverFarm — Best farms for you|r")
-  local sub = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  local sub = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+  FF.StyleText(sub, 11, FF.MUTED_RGB)
   sub:SetPoint("TOPLEFT", 16, -36)
   sub:SetPoint("TOPRIGHT", -16, -36)
   sub:SetJustifyH("LEFT")
@@ -4656,6 +4849,16 @@ local function CreatePanel()
                      or "Prices: no scan data — using bundled estimates, scan AH to update"
   sub:SetText(MUTED .. priceLabel .. "|r")
   f.priceSub = sub
+  local headLine = FF.Hairline(f, 16, -52, 100, 0.35)
+  headLine:ClearAllPoints()
+  headLine:SetPoint("TOPLEFT", 16, -52)
+  headLine:SetPoint("TOPRIGHT", -16, -52)
+  headLine:SetHeight(1)
+  local listLine = FF.Hairline(f, 16, -164, 100, 0.22)
+  listLine:ClearAllPoints()
+  listLine:SetPoint("TOPLEFT", 16, -164)
+  listLine:SetPoint("TOPRIGHT", -16, -164)
+  listLine:SetHeight(1)
 
   local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
   close:SetPoint("TOPRIGHT", -6, -6)
@@ -4674,6 +4877,13 @@ local function CreatePanel()
     local b = GoldButton(f, tab, w, 24)
     b:SetPoint("TOPLEFT", tx, -56)
     local t = tab
+    local accent = b:CreateTexture(nil, "OVERLAY")
+    accent:SetHeight(3)
+    accent:SetPoint("BOTTOMLEFT", 6, 2)
+    accent:SetPoint("BOTTOMRIGHT", -6, 2)
+    FF.ColorTexture(accent, 1, 0.82, 0, 0.95)
+    accent:Hide()
+    b.accent = accent
     b:SetScript("OnClick", function() SetPanelTab(t) end)
     f.tabBtns[tab] = b
     tx = tx + w + 4
@@ -4703,6 +4913,7 @@ local function CreatePanel()
   local function Hint(parent, text)
     local lbl = parent:CreateFontString(nil, "OVERLAY",
                                         "GameFontHighlightSmall")
+    FF.StyleText(lbl, 11, FF.MUTED_RGB)
     lbl:SetPoint("TOPLEFT", 2, -36)
     lbl:SetText(MUTED .. text .. "|r")
     return lbl
@@ -4864,7 +5075,8 @@ local function CreatePanel()
     function() return SOURCE_FILTERS end,
     function(v) db.settings.profSource = v; RefreshPanel() end)
   local profHint = profsCtl:CreateFontString(nil, "OVERLAY",
-                                             "GameFontHighlightSmall")
+                                             "GameFontHighlight")
+  FF.StyleText(profHint, 11, FF.MUTED_RGB)
   profHint:SetPoint("TOPLEFT", 196, -36)
   profHint:SetText(MUTED .. "Get recipes: unknown only, by source; frequency = listed qty|r")
 
@@ -4930,7 +5142,8 @@ local function CreatePanel()
     function(v) db.settings.pinSize = v; RefreshPins(false) end)
   Hint(settingsCtl, "")
   local pinHint = settingsCtl:CreateFontString(nil, "OVERLAY",
-                                               "GameFontHighlightSmall")
+                                               "GameFontHighlight")
+  FF.StyleText(pinHint, 11, FF.MUTED_RGB)
   pinHint:SetPoint("TOPLEFT", 216, -36)
   pinHint:SetText(MUTED .. "map pin / waypoint marker size|r")
 
@@ -4946,7 +5159,8 @@ local function CreatePanel()
   search:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
   f.search = search
 
-  local count = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  local count = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+  FF.StyleText(count, 11, FF.MUTED_RGB)
   count:SetPoint("TOPLEFT", 16, -150)
   count:SetPoint("TOPRIGHT", -16, -150)
   count:SetJustifyH("LEFT")
@@ -5255,7 +5469,7 @@ local function OnEventHandler(_, event, ...)
             function() pcall(RefreshPins, false) end)
     end
     if db.currentMob then pcall(ApplyMacro, db.currentMob) end
-    Print("v0.9.9 loaded. /ffarm for the panel (Farms/Quests/Reps/Profs/Settings), /ffarm help for commands.")
+    Print("v1.0.0 loaded. /ffarm for the panel (Farms/Quests/Reps/Profs/Settings), /ffarm help for commands.")
 
   elseif event == "BANKFRAME_OPENED" then
     pcall(ScanBank)

@@ -1,4 +1,25 @@
-# ForeverFarm v0.9.9 — Install & Test
+# ForeverFarm v1.0.0 — Install & Test
+
+## v1.0.0 typography & visual polish
+- One type system across panel/HUD: Friz Quadrata headers/body
+  (GameFontNormalLarge/GameFontHighlight templates) with soft drop
+  shadows, Arial Narrow for right-aligned numeric columns
+  (g/hr, prices, rep/XP values), gold/parchment/muted hierarchy.
+- Section headers: uppercase gold on a bordered band with a gold
+  tick; table rows get hairline dividers and warmer zebra bands;
+  positive stack adds are green, totals/g-per-hr stay gold.
+- Item icons (GetItemIconByID/GetItemIcon) and real item quality
+  colors on farm drops, node yields, skinning leather, profession
+  materials/output/schematic where the item ID is known.
+- Rows: hover lift, expanded row gets gold border + left accent
+  bar. Tabs: active tab is gold with a gold underline accent and
+  locked highlight (brackets removed). Panel: richer dark-stone
+  backdrop, header band and gold hairlines. Action buttons
+  (Start Farm/Macro/Pins/Route/Clear map/Show all/...) get small
+  icons and gold hover text.
+- No layout or function changes.
+- Retest: replace folder, `/reload` (chat says v1.0.0), expand a
+  farm (Drops icons/quality), hover rows, switch tabs.
 
 ## v0.9.9 Darnassus runecloth from current rep
 - Reps > Darnassus Summary now shows ONE cloth figure based on
