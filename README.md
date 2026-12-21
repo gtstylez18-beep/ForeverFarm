@@ -1,5 +1,16 @@
 # ForeverFarm
 
+## v0.9.9 Darnassus runecloth from current rep
+- Reps > Darnassus Summary now shows ONE cloth figure based on
+  current reputation only: "Runecloth to Exalted: N stacks
+  (~X at current price)", where N = ceil(rep to Exalted / 50).
+  Quest rep left stays as its own separate line and no longer
+  reduces the cloth figure.
+- The Additional Runecloth turn-in row total uses the same
+  current-rep stack count.
+- Retest: replace folder, `/reload` (chat says v0.9.9), expand
+  Reps > Darnassus.
+
 ## v0.9.8 Get recipes: farm / quest / vendor / reputation sources
 - Profs > **Get recipes** (was Buy recipes) no longer depends on
   AH schematic prices: unlearned recipes show how to acquire them
@@ -232,8 +243,8 @@ with or endorsed by Blizzard Entertainment.
 **Reps** panel tab (or `/ffarm reps`): 24 factions with current
 standing/progress, sorted closest-to-next-standing (Darnassus pinned
 first). Expand a faction for a short summary (standing, rep to
-Exalted, quest rep left; Darnassus adds runecloth stacks after
-quests + cloth turn-in NPC), then best mob farms (rep/kill,
+Exalted, quest rep left; Darnassus adds runecloth stacks to
+Exalted from current rep + cloth turn-in NPC), then best mob farms (rep/kill,
 standing cap, ~rep/hr, optional Gold+Rep stack), quests left with
 +rep prominent (quest sort: Rep descending / Level / Zone — same
 setting sorts the dungeon quest tracker by XP/level), and
