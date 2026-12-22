@@ -1,5 +1,5 @@
 -- ForeverFarmClassFarms.lua - v0.4.0 class-aware dungeon/solo farms.
--- the tester's rogue friend should get rogue farms, not hunter farms:
+-- tester's rogue friend should get rogue farms, not hunter farms:
 -- every entry is tagged with suitable classes + requirements, and the
 -- panel personalizes ranking by the scanned character's class.
 --

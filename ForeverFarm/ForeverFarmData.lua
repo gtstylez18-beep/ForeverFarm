@@ -3,7 +3,7 @@
 -- observed 2026-12-21 00:33 UTC. Credit: AHledger.
 -- Drop chances are ESTIMATES (heuristic + dashboard research), not measured rates.
 -- v0.3.1 skinning: skin={leather,qty,price,hide,hideChance,hidePrice,
--- extra,extraChance,extraPrice} copper prices from the tester's AHledger scan
+-- extra,extraChance,extraPrice} copper prices from tester's AHledger scan
 -- 2026-12-17 22:33 EST (min buyout; AHledger API rate-limited at build).
 -- Classic yield model: lvl<50 Thick Leather, 50+ Rugged Leather, ~1.4
 -- leather/skin, ~8% hide, special scales per-mob estimates.
@@ -81,7 +81,7 @@ ForeverFarmData = {
 }
 
 -- v0.3.4 extra AH prices (copper) for common farm loot not in drop
--- tables, from the tester's AHledger scan 2026-12-17 22:33 EST (min
+-- tables, from tester's AHledger scan 2026-12-17 22:33 EST (min
 -- buyout). Items absent here show vendor-only in the HUD ledger.
 ForeverFarmData.extraPrices = {
   ["Thorium Ore"] = 2254, ["Thorium Bar"] = 2508,

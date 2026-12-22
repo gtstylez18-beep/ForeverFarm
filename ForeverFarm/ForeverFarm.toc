@@ -1,13 +1,14 @@
 ## Interface: 16001
 ## Title: ForeverFarm
-## Notes: Ranked farming companion for WoW Forever. Farm panel ranked for your class, professions, location and session length; character auto-read, target macros, session + loot tracking, map pins + gathering routes for every zone, navigation arrow + travel planner, SavedVariables export. Prices by AHledger. Dungeon quest tracker: XP still available per dungeon. Professions: recipes to get (AH/vendor/rep/quest/drop/trainer) + craft-vs-sell from your mats. Reputation guide: mobs/quests/turn-ins per faction, concise Darnassus summary. Tabbed panel (Farms/Quests/Reps/Profs/Settings) with dropdown filters, readable section/table expanded rows, resizable window, polished typography with item icons. Prerequisite quest chains with navigate-to-next-quest + auto-advance.
-## Author: ForeverFarm contributors
-## Version: 1.1.0
+## Notes: Ranked farming companion for WoW Forever. Farm panel ranked for your class, professions, location and session length; character auto-read, target macros, session + loot tracking, map pins + gathering routes for every zone, navigation arrow + travel planner, SavedVariables export. Prices by AHledger. Dungeon quest tracker: XP still available per dungeon. Professions: recipes to get (AH/vendor/rep/quest/drop/trainer) + craft-vs-sell from your mats. Reputation guide: mobs/quests/turn-ins per faction, concise Darnassus summary. Tabbed panel (Farms/Favorites/Dungeons/Reps/Profs/Settings) with segmented-button filters and click-to-sort column headers (travel-time column), readable section/table expanded rows, resizable window, polished typography with item icons. Prerequisite quest chains with navigate-to-next-quest + auto-advance. Favorites tab, Dungeons Gold/Quests sub-tabs with party-size gold estimates, coverage routes with minimap route line + path-following navigation, gathering session HUD with minimize/resize. Mount Hyjal + multi-area sub-area gathering routes. Cross-zone travel navigation: flight-master/boat/tram legs advance step by step to the farm. Custom routes: record your own loop in game (multi-lap recording optimizes the line and prunes node detours; step markers for NPC/slow-fall/flight/portal stops), save/star/run it like a built-in route, Custom (N) filter on Farms/Favorites; export a Discord-ready route message and import by pasting a friend's whole Discord message (FFROUTE code auto-extracted, FFROUTE1 still imports). Route line appearance in Settings: white default with dark outline, color presets (Zygor orange included), custom color-wheel RGB, thickness 1-8px and opacity 10-100% sliders with live preview, applied to world map/minimap/dots/arrows/preview/edit lines; route learning suggests refinements from your ridden path (preview old vs new, Accept/Reject, auto-accept per route, reset to original); manual waypoint editing on the map (drag/add/delete, Save/Cancel) with live minimap/navigation sync during edit preview and on Save/Cancel/Reset; HUD Edit waypoints button opens map edit mode for the active route, Add waypoint inserts your current position ordered by nearest segment and saves immediately (/ffarm waypoint edit|add, keybinds). Quick start: play button on every farm row and a pinned action bar (Start Farm/Route/Pins/Macro/Edit/Export) at the top of expanded rows, no scrolling to act. Node counter on every session: veins/herbs/skins tallied separately with per-hour rate in HUD, minimized bar and stop summary; gathered loot tagged in the ledger. Data persistence: custom routes/favorites/settings/refined routes/sessions live in account SavedVariables (WTF), so replacing the addon folder to update keeps everything; versioned schema with pre-migration backup, Settings > Data export/import (FFDATA1 string), restore backup and confirmed resets. Corpse-run navigation: on death during a session/route the arrow + minimap/world-map marker point back to your body, route waypoint advance pauses, farming timer keeps running with deaths/dead time counted in HUD; resurrect (corpse, spirit healer, or instance) resumes the route at its nearest point.
+## Author: Muse
+## Version: 1.2.21
 ## OptionalDeps: AHledger, Auctionator
 ## SavedVariables: ForeverFarmDB
 ForeverFarmCore.lua
 ForeverFarmData.lua
 ForeverFarmRoutes.lua
+ForeverFarmSubAreaRoutes.lua
 ForeverFarmClassFarms.lua
 ForeverFarmTravel.lua
 ForeverFarmProfessions.lua
@@ -16,4 +17,5 @@ ForeverFarmDungeonQuests.lua
 ForeverFarmReputations.lua
 ForeverFarmRecipeSources.lua
 ForeverFarmQuestChains.lua
+ForeverFarmDungeonGold.lua
 ForeverFarm.lua

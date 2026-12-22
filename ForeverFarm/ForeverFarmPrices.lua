@@ -303,7 +303,7 @@ end
 -- Auctionator: price DB is an encoded string; use its public API.
 -- v0.5.2: API v1 requires RegisterAddon(callerID) before price calls
 -- on current builds; without it calls error and pcall hid that as
--- "not found" (the tester, Auctionator v360). Try registration + several
+-- "not found" (tester, Auctionator v360). Try registration + several
 -- signatures/paths, record every attempt for /ffarm prices debug.
 P.auctionatorDebug = {}
 local aucRegistered = false

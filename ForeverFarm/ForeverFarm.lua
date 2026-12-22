@@ -1,4 +1,4 @@
--- ForeverFarm v1.1.0 — ranked farming
+-- ForeverFarm v1.2.21 — ranked farming
 -- companion addon for WoW Forever.
 -- Dashboard = brain (prices, rankings). This addon = hands + eyes:
 --   * character auto-read (class/professions/recipes/stats/gear/gold/bags/rep)
@@ -36,7 +36,8 @@ local selectedFarm = nil
 local chainNav = nil  -- v1.1.0 active quest-chain navigation
 local expandedName = nil
 local filterKind = "all"
-local panelTab = "farms"  -- farms|quests|reps|profs|settings (v0.9.0 tabs)
+local panelTab = "farms"  -- farms|favorites|dungeons|reps|profs|settings
+local dungeonView = "quests"  -- dungeons sub-tab: quests|gold (v1.2.0-dev)
 local farmKind = "all"    -- Farms tab type filter
 local searchText = ""
 local pinFrames = {}
@@ -77,11 +78,31 @@ local FF = {
   GREEN = "|cff1eff00",
 }
 
+-- Shared appearance (panel + HUD): font family, size offset and
+-- body text color from Settings. Panel delta clamped so fixed
+-- row heights never overlap at large HUD sizes; rows rebuild
+-- (RefreshPanel) on change so text reflows.
+FF.Appearance = function()
+  local st = (db and db.settings) or {}
+  return st.hudFont or "friz", st.hudFontSize or 12,
+         st.hudTextColor or "parchment"
+end
 function FF.StyleText(fs, size, color, numeric)
   if not fs then return fs end
+  local fam, baseSize, colorName = FF.Appearance()
+  local delta = math.max(-2, math.min(3, baseSize - 12))
+  local fonts = { friz = FF.FONT, arial = FF.NUM_FONT,
+    morpheus = "Fonts\\MORPHEUS.TTF", skurri = "Fonts\\skurri.TTF" }
+  local font = fonts[fam] or FF.FONT
+  if numeric and fam == "friz" then font = FF.NUM_FONT end
   if fs.SetFont then
-    Safe(fs.SetFont, fs, numeric and FF.NUM_FONT or FF.FONT,
-         size or 12, "")
+    Safe(fs.SetFont, fs, font, (size or 12) + delta, "")
+  end
+  if color == FF.PARCH_RGB then
+    local cols = { parchment = FF.PARCH_RGB,
+      gold = { 1, 0.82, 0 }, white = { 1, 1, 1 },
+      cyan = { 0.45, 0.85, 1 }, green = { 0.45, 1, 0.55 } }
+    color = cols[colorName] or color
   end
   if fs.SetShadowOffset then Safe(fs.SetShadowOffset, fs, 1, -1) end
   if fs.SetShadowColor then Safe(fs.SetShadowColor, fs, 0, 0, 0, 0.85) end
@@ -400,7 +421,38 @@ FF.BUTTON_ICONS = {
   ["Hub pins"] = "Interface\Icons\INV_Misc_Map_01",
   ["Refresh prices"] = "Interface\Icons\INV_Misc_Coin_02",
   ["Shuffle"] = "Interface\Icons\Ability_Rogue_Sprint",
+  ["Free Farm"] = "Interface\Icons\INV_Misc_Coin_01",
 }
+-- UI pass v1.2.0: hover tooltips for buttons/tabs (discoverability).
+FF.BUTTON_TIPS = {
+  farms = { "Farms", "Gold farms ranked for your class, professions and session length. Click a row to expand." },
+  favorites = { "Favorites", "Farms you starred, ranked with live prices." },
+  dungeons = { "Dungeons", "Gold per run estimates and dungeon quests you have not done, with prerequisite chains." },
+  reps = { "Reputations", "Faction guide: quests, mob farms and turn-ins still available to you." },
+  profs = { "Professions", "Craft vs sell from your mats, and unknown recipes worth getting." },
+  settings = { "Settings", "Price source, pin size, toggles, character summary and help." },
+  ["Clear map"] = { "Clear map", "Remove pins, route line and navigation arrow. A running session is not stopped." },
+  Shuffle = { "Shuffle rotation", "Pick another varied trio of farms near the top value." },
+  ["Start Farm"] = { "Start Farm", "Arm target macro, map pins/route, navigation and the session HUD." },
+  Macro = { "Target macro", "Create/update the quick-target macro for this mob." },
+  Pins = { "Pins", "Show spawn pins / route on the world map and arm the navigation arrow." },
+  Route = { "Route", "Draw the gathering route on the map and navigate to the nearest point on it." },
+  Entrance = { "Entrance pins", "Pin the dungeon entrance and navigate there." },
+  Stop = { "Stop session", "End the session AND stop navigation (arrow, minimap route, pins cleared)." },
+  ["Route to map"] = { "Route to map", "Redraw pins/route and open the world map to the farm zone. Session keeps running." },
+  ["Edit waypoints"] = { "Edit waypoints", "Open the world map in waypoint-edit mode for the active route. Drag dots, click the line to add, right-click a dot to delete; Save updates map, minimap and navigation immediately." },
+  ["Add waypoint"] = { "Add waypoint here", "Insert a waypoint at your current position into the active route, ordered by the nearest route segment. Saved immediately; map, minimap and navigation update." },
+  ["Free Farm"] = { "Free Farm", "Start a free-roam session: no selected farm, route or navigation. HUD tracks timer, kills, loot value and actual g/hr while you do your own thing. /ffarm free" },
+  ["Refresh prices"] = { "Refresh prices", "Re-read Auctionator/AHledger scan data and re-rank. Scan the AH first for fresh prices." },
+}
+FF.ShowTip = function(owner, tip)
+  if not GameTooltip or not tip then return end
+  GameTooltip:SetOwner(owner, "ANCHOR_LEFT")
+  GameTooltip:AddLine(GOLD .. tip[1] .. "|r")
+  if tip[2] then GameTooltip:AddLine(tip[2], 0.9, 0.86, 0.75, true) end
+  GameTooltip:Show()
+end
+
 local function GoldButton(parent, text, w, h)
   local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
   b:SetSize(w or 90, h or 22)
@@ -428,13 +480,25 @@ local function GoldButton(parent, text, w, h)
       if fs.SetJustifyV then Safe(fs.SetJustifyV, fs, "MIDDLE") end
     end
   end
+  b._tip = FF.BUTTON_TIPS[text]
+  if not b._tip and text and text:sub(1, 6) == "Pins: " then
+    b._tip = FF.BUTTON_TIPS["Pins"]
+  end
+  if not b._tip and text and text:sub(1, 9) == "Navigate " then
+    b._tip = { "Navigate", "Arm pins, arrow and travel plan to the next unfinished step. Auto-advances on turn-in." }
+  end
+  if not b._tip and text and text:sub(1, 8) == "Show all" then
+    b._tip = { "Show all", "Expand the full list." }
+  end
   b:SetScript("OnEnter", function(self)
     local f2 = self.GetFontString and Safe(self.GetFontString, self)
     if f2 and f2.SetTextColor then f2:SetTextColor(1, 0.82, 0, 1) end
+    FF.ShowTip(self, self._tip)
   end)
   b:SetScript("OnLeave", function(self)
     local f2 = self.GetFontString and Safe(self.GetFontString, self)
     if f2 then FF.StyleText(f2, 12, FF.PARCH_RGB) end
+    if GameTooltip then GameTooltip:Hide() end
   end)
   return b
 end
@@ -454,6 +518,7 @@ local function MakeDropdown(parent, x, y, w, labelFn, optionsFn, onSelect)
   menu:Hide()
   menu.optionBtns = {}
   btn.menu = menu
+  btn._tip = { "Choose", "Click to pick an option." }
   btn.UpdateLabel = function()
     local ok, txt = pcall(labelFn)
     btn:SetText((ok and txt or "Select") .. "  v")
@@ -482,6 +547,60 @@ local function MakeDropdown(parent, x, y, w, labelFn, optionsFn, onSelect)
   end)
   btn.UpdateLabel()
   return btn
+end
+
+-- v1.2.4 segmented buttons: pick-one filters as a button row
+-- (active = gold + locked highlight, inactive = muted/recessed)
+-- instead of dropdowns, where the option set is small and fixed.
+FF.MakeSegmented = function(parent, x, y, options, getValue, onSelect, btnW)
+  local frame = CreateFrame("Frame", nil, parent)
+  local gap = 2
+  local totalW = 0
+  for _, o in ipairs(options) do totalW = totalW + (o.width or btnW or 64) + gap end
+  frame:SetSize(math.max(1, totalW - gap), 24)
+  frame:SetPoint("TOPLEFT", x, y)
+  frame.buttons = {}
+  local bx = 0
+  for _, opt in ipairs(options) do
+    local w = opt.width or btnW or 64
+    local b = GoldButton(frame, opt.label, w, 24)
+    b:SetPoint("TOPLEFT", bx, 0)
+    b._value = opt.value
+    b._opt = opt
+    b._tip = opt.tip or { opt.label, "Select " .. opt.label .. "." }
+    local value = opt.value
+    b:SetScript("OnClick", function()
+      onSelect(value)
+      if frame.Update then frame.Update() end
+    end)
+    b:SetScript("OnLeave", function()
+      if GameTooltip then GameTooltip:Hide() end
+      if frame.Update then frame.Update() end
+    end)
+    frame.buttons[#frame.buttons + 1] = b
+    bx = bx + w + gap
+  end
+  frame.Update = function()
+    local ok, cur = pcall(getValue)
+    if not ok then cur = nil end
+    for _, b in ipairs(frame.buttons) do
+      if b._opt and b._opt.labelFn then
+        local okLabel, label = pcall(b._opt.labelFn)
+        if okLabel and label then b:SetText(label) end
+      end
+      local active = b._value == cur
+      local fs = b.GetFontString and Safe(b.GetFontString, b)
+      if fs then
+        FF.StyleText(fs, 12, active and FF.GOLD_RGB or FF.MUTED_RGB)
+      end
+      if b.SetAlpha then b:SetAlpha(active and 1 or 0.72) end
+      if active then
+        if b.LockHighlight then Safe(b.LockHighlight, b) end
+      elseif b.UnlockHighlight then Safe(b.UnlockHighlight, b) end
+    end
+  end
+  frame.Update()
+  return frame
 end
 
 local function CreateTargetButton()
@@ -516,7 +635,7 @@ local SetNavTarget, ClearNavTarget  -- forward (navigation arrow below)
 local pinsForce = false     -- /ffarm pins force: show on any map
 local pinLastKey = nil      -- mapID|canvasW|canvasH at last refresh
 -- v0.3.3 navigation state: map addons can reset the viewed map after
--- our synchronous SetMapID (the tester: Route on Burning Steppes left the
+-- our synchronous SetMapID (tester: Route on Burning Steppes left the
 -- map on Searing Gorge, route hidden by the zone check). We retry
 -- navigation at delays, verify by uiMapID, and announce drawn/failed.
 local navGen = 0            -- bumped to cancel stale retries
@@ -603,7 +722,7 @@ end
 
 ----------------------------------------------------------------------
 -- v0.2.2: open the world map TO the farm's zone on Pins / Start Farm.
--- the tester picked a Felwood farm while elsewhere and expected the map to
+-- tester picked a Felwood farm while elsewhere and expected the map to
 -- show him where to fly; pins alone (only on the farm's zone map) did
 -- not do that. Now Pins/Start Farm navigates the map for him and
 -- prints flight guidance.
@@ -654,6 +773,10 @@ local ZONE_MAP_IDS = {
   ["Sunken Temple"] = 1435,                               -- Swamp of Sorrows
   ["Shadowfang Keep"] = 1421,                             -- Silverpine
   ["Scarlet Monastery"] = 1420,                           -- Tirisfal (?)
+  -- Capitals (best-guess Classic Era ids; runtime discovery fixes)
+  ["Stormwind City"] = 1453, ["Ironforge"] = 1455,
+  ["Darnassus"] = 1457, ["Orgrimmar"] = 1454,
+  ["Thunder Bluff"] = 1456, ["Undercity"] = 1458,
 }
 -- Display zone for dungeon farms (entrance zone) + nearest Alliance
 -- flight point. Coords are Classic values, approximate.
@@ -664,7 +787,7 @@ local ZONE_GUIDE = {
   ["Silithus"] = { fly = "Cenarion Hold (neutral FP)", x = 50.9, y = 34.4 },
   ["Tanaris"] = { fly = "Gadgetzan (neutral FP)", x = 51.4, y = 28.9 },
   ["Azshara"] = { fly = "Talrendis Point (Alliance FP)", x = 11.9, y = 77.5 },
-  ["Mount Hyjal"] = { fly = "new Forever zone - FP unknown, check map" },
+  ["Mount Hyjal"] = { fly = "Tainted Foothills FP (55.1, 82.5) south / Summit of Eternity FP (68.6, 44.1) north; enter via Darkwhisper Gorge from Everlook", x = 55.1, y = 82.5 },
   ["Eastern Plaguelands"] = { fly = "Light's Hope Chapel (neutral FP)", x = 81.6, y = 59.0 },
   ["Western Plaguelands"] = { fly = "Chillwind Camp (Alliance FP)", x = 42.9, y = 84.3 },
   ["Burning Steppes"] = { fly = "Morgan's Vigil (Alliance FP)", x = 84.4, y = 68.3 },
@@ -683,6 +806,7 @@ local ZONE_GUIDE = {
   ["Sunken Temple"] = { fly = "Nethergarde Keep, Blasted Lands (Alliance FP) or Stonard; temple in Swamp of Sorrows", x = 65.6, y = 24.2, flyZone = "Blasted Lands", mapZone = "Swamp of Sorrows" },
   ["Shadowfang Keep"] = { fly = "Southshore, Hillsbrad (Alliance FP); SFK in S Silverpine", mapZone = "Silverpine Forest" },
   ["Scarlet Monastery"] = { fly = "Southshore, Hillsbrad (Alliance FP); SM in NE Tirisfal", mapZone = "Tirisfal Glades" },
+  ["Blackrock Mountain"] = { fly = "Thorium Point, Searing Gorge (Alliance FP)", x = 37.9, y = 30.4, flyZone = "Searing Gorge", mapZone = "Searing Gorge" },
 }
 
 local function MapInfoName(mapID)
@@ -826,15 +950,49 @@ local function HearthInfo()
   return bind, node, ready, cdLeft
 end
 
+-- Canonical zone for planner comparisons: capitals report as
+-- their own zone ("Stormwind City") while graph nodes sit in the
+-- surrounding zone ("Elwynn Forest"). Without this, starting a
+-- farm in Stormwind seeded no start node, produced no plan, and
+-- the arrow told the player to walk 3000+ yd to the farm.
+FF.CanonZone = function(z)
+  if not z then return nil end
+  local a = ForeverFarmTravel and ForeverFarmTravel.zoneAliases
+  return (a and a[z]) or z
+end
+
+FF.KnownTaxi = function(node)
+  local known = db and db.knownTaxi
+  if not known or not next(known) then return true end
+  if known[node] then return true end
+  for name in pairs(known) do
+    if name:sub(1, #node + 1) == node .. ","
+        or name:sub(1, #node + 3) == node .. " - " then
+      return true
+    end
+  end
+  return false
+end
+
 local function TravelPlan(farm, allowInstant)
   if not ForeverFarmTravel or not farm then return nil end
+  local farmZone = FF.CanonZone(farm.zone)
   local destNode = ForeverFarmTravel.destByZone[farm.zone]
+                   or ForeverFarmTravel.destByZone[farmZone]
   if not destNode then return nil end
-  local curZone = (GetRealZoneText and Safe(GetRealZoneText))
+  local curZoneRaw = (GetRealZoneText and Safe(GetRealZoneText))
                   or (GetZoneText and Safe(GetZoneText))
-  if not curZone or curZone == farm.zone then return nil end
+  local curZone = FF.CanonZone(curZoneRaw)
+  if not curZone or curZone == farmZone then return nil end
   local destInfo = ForeverFarmTravel.nodes[destNode]
-  if destInfo and destInfo.zone == curZone then return nil end
+  if destInfo and FF.CanonZone(destInfo.zone) == curZone then
+    -- Already at the arrival flight point's zone, farm is in the
+    -- next zone over (Un'Goro via Gadgetzan, DM via Feathermoon):
+    -- one final ride leg into the farm zone.
+    return { legs = { { mode = "ride", from = destNode,
+                        to = farm.zone, mins = 4, final = true } },
+             totalMin = 4, destNode = destNode, curZone = curZoneRaw }
+  end
   -- adjacency
   local adj = {}
   local function addEdge(a, b, mins, mode)
@@ -865,46 +1023,83 @@ local function TravelPlan(farm, allowInstant)
   end
   local seeded = false
   for name, info in pairs(ForeverFarmTravel.nodes) do
-    if info.zone == curZone then
+    if FF.CanonZone(info.zone) == curZone or info.mapZone == curZoneRaw then
       local mins = 3
-      if px then
+      -- Node coords are on info.mapZone's map for capitals; only
+      -- use player coords when they share that map, else flat 2.
+      local sameMap = (info.mapZone or info.zone) == curZoneRaw
+                      or (not info.mapZone and info.zone == curZone)
+      if px and sameMap then
         local dx, dy = (info.x / 100 - px) * 3000, (info.y / 100 - py) * 2000
         mins = math.max(0.5, math.sqrt(dx * dx + dy * dy) / 12 / 60)
+      elseif info.mapZone then
+        mins = 2
       end
       seed(name, mins, { mode = "ride", to = name, mins = mins })
       seeded = true
     end
   end
   if not seeded then
-    local near = ForeverFarmTravel.destByZone[curZone]
+    local near = ForeverFarmTravel.destByZone[curZoneRaw]
+                 or ForeverFarmTravel.destByZone[curZone]
     if near then seed(near, 5, { mode = "ride", to = near, mins = 5 }) end
   end
   local bind, bindNode, hearthReady, cdLeft = HearthInfo()
   if allowInstant and bindNode and hearthReady then
-    seed(bindNode, 0.2, { mode = "hearth", to = bindNode, mins = 0.2,
-                          bind = bind })
+    local bi = ForeverFarmTravel.nodes[bindNode]
+    if not bi or FF.CanonZone(bi.zone) ~= curZone then
+      seed(bindNode, 0.2, { mode = "hearth", to = bindNode, mins = 0.2,
+                            bind = bind })
+    end
   end
   if allowInstant and CharClass() == "MAGE" then
     for _, city in ipairs({ "Stormwind", "Ironforge", "Darnassus", "Theramore" }) do
-      seed(city, 0.5, { mode = "portal", to = city, mins = 0.5 })
+      local ci = ForeverFarmTravel.nodes[city]
+      if not ci or FF.CanonZone(ci.zone) ~= curZone then
+        seed(city, 0.5, { mode = "portal", to = city, mins = 0.5 })
+      end
     end
   end
-  -- Dijkstra (small graph)
-  local done = {}
-  while true do
-    local u, best = nil, nil
-    for node, d in pairs(dist) do
-      if not done[node] and (not best or d < best) then u, best = node, d end
-    end
-    if not u then break end
-    done[u] = true
-    if u == destNode then break end
-    for _, e in ipairs(adj[u] or {}) do
-      local nd = best + e.mins
-      if not dist[e.to] or nd < dist[e.to] then
-        dist[e.to] = nd
-        prev[e.to] = { from = u, mode = e.mode, mins = e.mins }
+  -- Dijkstra (small graph). Fastest AVAILABLE route: hearth
+  -- only when off cooldown (seeded above), gryphon legs only
+  -- into flight points recorded as known (when taxi data has
+  -- been seen), boats/tram always available.
+  local seedDist = {}
+  for node, d in pairs(dist) do seedDist[node] = d end
+  local function runDijkstra(ignoreKnown)
+    local d2, p2, done = {}, {}, {}
+    for node, d in pairs(seedDist) do d2[node] = d end
+    while true do
+      local u, best = nil, nil
+      for node, d in pairs(d2) do
+        if not done[node] and (not best or d < best) then u, best = node, d end
       end
+      if not u then break end
+      done[u] = true
+      if u == destNode then break end
+      for _, e in ipairs(adj[u] or {}) do
+        local blocked = e.mode == "gryphon" and not ignoreKnown
+          and not FF.KnownTaxi(e.to)
+        if not blocked then
+          local nd = best + e.mins
+          if not d2[e.to] or nd < d2[e.to] then
+            d2[e.to] = nd
+            p2[e.to] = { from = u, mode = e.mode, mins = e.mins }
+          end
+        end
+      end
+    end
+    return d2, p2
+  end
+  local fpUnknown = false
+  dist, prev = runDijkstra(false)
+  if not dist[destNode] then
+    -- No route using known flight points (arrival FP likely
+    -- undiscovered): fall back to the unrestricted estimate,
+    -- flagged, rather than pretending travel is free.
+    if db and db.knownTaxi and next(db.knownTaxi) then
+      dist, prev = runDijkstra(true)
+      fpUnknown = dist[destNode] ~= nil
     end
   end
   if not dist[destNode] then return nil end
@@ -915,9 +1110,16 @@ local function TravelPlan(farm, allowInstant)
     node = prev[node].from
   end
   if startLeg[node] then table.insert(legs, 1, startLeg[node]) end
-  return { legs = legs, totalMin = dist[destNode], destNode = destNode,
+  local totalMin = dist[destNode]
+  if destInfo and FF.CanonZone(destInfo.zone) ~= farmZone then
+    legs[#legs + 1] = { mode = "ride", from = destNode,
+                        to = farm.zone, mins = 4, final = true }
+    totalMin = totalMin + 4
+  end
+  return { legs = legs, totalMin = totalMin, destNode = destNode,
            bind = bind, hearthReady = hearthReady, cdLeft = cdLeft,
-           curZone = curZone }
+           curZone = curZoneRaw, fpUnknown = fpUnknown,
+           destKnown = FF.KnownTaxi(destNode) }
 end
 
 local function TravelPlanText(farm)
@@ -925,22 +1127,32 @@ local function TravelPlanText(farm)
   if not best then return nil end
   local function describe(plan)
     local parts = {}
-    for _, leg in ipairs(plan.legs) do
-      if leg.mode == "hearth" then
+    local i = 1
+    while i <= #plan.legs do
+      local leg = plan.legs[i]
+      if leg.mode == "gryphon" then
+        -- One taxi ride covers consecutive gryphon hops.
+        local from, to = leg.from, leg.to
+        while plan.legs[i + 1] and plan.legs[i + 1].mode == "gryphon" do
+          i = i + 1; to = plan.legs[i].to
+        end
+        parts[#parts + 1] = "Fly: " .. tostring(from) .. " -> " .. to
+      elseif leg.mode == "hearth" then
         parts[#parts + 1] = "Hearth to " .. leg.to .. " (ready)"
       elseif leg.mode == "portal" then
         parts[#parts + 1] = "Portal to " .. leg.to
-      elseif leg.mode == "ride" then
-        parts[#parts + 1] = "Ride to " .. leg.to
       elseif leg.mode == "boat" then
-        parts[#parts + 1] = "boat to " .. leg.to
+        parts[#parts + 1] = "Boat: " .. tostring(leg.from) .. " -> " .. leg.to
       elseif leg.mode == "Deeprun Tram" then
-        parts[#parts + 1] = "Deeprun Tram to " .. leg.to
+        parts[#parts + 1] = "Deeprun Tram: " .. tostring(leg.from)
+                            .. " -> " .. leg.to
+      elseif leg.final then
+        parts[#parts + 1] = "ride into " .. leg.to
       else
-        parts[#parts + 1] = "gryphon to " .. leg.to
+        parts[#parts + 1] = "Ride to " .. leg.to
       end
+      i = i + 1
     end
-    -- compress consecutive gryphons
     return table.concat(parts, " -> ") ..
            string.format(" ~%.0f min", plan.totalMin)
   end
@@ -954,7 +1166,7 @@ local function TravelPlanText(farm)
       best.bind, best.cdLeft / 60)
   end
   if db and db.knownTaxi and next(db.knownTaxi)
-     and not db.knownTaxi[best.destNode] then
+     and not FF.KnownTaxi(best.destNode) then
     lines[#lines + 1] = "  Note: " .. best.destNode ..
       " flight point not in known list - you may need to discover it."
   end
@@ -970,6 +1182,21 @@ local function PrintFarmGuidance(farm)
     Print(string.format("  Loop start (waypoint 1): /way %s %.1f %.1f %s",
       farm.zone, wp[1], wp[2], farm.name))
     if farm.fp then Print("  Fly: " .. farm.fp) end
+    if farm.custom then
+      Print("  Custom route (" ..
+        (FF.CUSTOM_KINDS[farm.customKind] or farm.customKind or "?") ..
+        (farm.author and farm.author ~= ""
+          and (", by " .. farm.author) or "") .. ")"
+        .. (farm.laps and farm.laps > 1
+          and (" - optimized from " .. farm.laps .. " recorded laps") or "")
+        .. ". Export shares it; friends import with /ffarm import.")
+      for _, m in ipairs(farm.markers or {}) do
+        if FF.MarkerInstruction then
+          Print(string.format("  Marker %.1f, %.1f: %s",
+            m.x or 0, m.y or 0, FF.MarkerInstruction(m)))
+        end
+      end
+    end
     local travelLines = TravelPlanText(farm)
     if travelLines then
       for _, l in ipairs(travelLines) do Print("  " .. l) end
@@ -1002,7 +1229,7 @@ end
 -- Open map to the farm's zone + guidance. Used by Pins and Start Farm.
 -- v0.3.3: navigation is retried at 0.1/0.3/0.6/1.2s and verified by
 -- uiMapID, because a map addon (or the client itself) can reset the
--- viewed map right after our synchronous SetMapID - that left the tester
+-- viewed map right after our synchronous SetMapID - that left tester
 -- staring at Searing Gorge with the Burning Steppes route hidden by
 -- the zone check and no explanation. Success/failure is announced in
 -- chat; if navigation ultimately fails, pins/route stay armed and
@@ -1031,7 +1258,7 @@ local function TryNavigate(gen, final)
     st.done = true
     st.failed = true
     local curID, curName = CurrentMapInfo()
-    -- Chat-spam fix (the tester): zone warnings are silent by default.
+    -- Chat-spam fix (tester): zone warnings are silent by default.
     -- One hint the first time EVER, then info lives in pins debug.
     -- Traveling/browsing other zone maps must not re-print this.
     if db and not db.pinHintSeen then
@@ -1088,7 +1315,7 @@ local function GetHBDPins()
   return nil
 end
 
--- v0.3.2 pin sizes (the tester: 16px skulls too big/bothersome; Questie-like
+-- v0.3.2 pin sizes (tester: 16px skulls too big/bothersome; Questie-like
 -- small clean dots). Setting: db.settings.pinSize small|medium|large,
 -- default small. Returns mob pin, waypoint marker, node dot diameters.
 local function PinSizes()
@@ -1101,11 +1328,149 @@ end
 -- v0.3.4 icons: true round dots from a bundled grayscale TGA
 -- (Media/dot.tga: white fill, dark outline ring, soft alpha edge).
 -- Vertex color tints it softer gold (mob/waypoint) or green (nodes).
--- Replaces the bright yellow WHITE8X8 squares the tester disliked, and
+-- Replaces the bright yellow WHITE8X8 squares tester disliked, and
 -- avoids circle masks (TempPortraitAlphaMask may not exist on
 -- Forever; a missing mask texture can render dots invisible).
 local DOT_TEX = "Interface\\AddOns\\ForeverFarm\\Media\\dot"
 local PIN_R, PIN_G, PIN_B, PIN_A = 0.92, 0.72, 0.28, 0.92  -- softer gold
+
+-- v1.2.19 route colors: default is the white route line a tester
+-- linked from Zygor, with a dark outline so it stays readable on
+-- parchment and minimap alike. The bright orange ant-trail remains
+-- available as the Zygor preset. Presets in Settings > Route
+-- color; applies to world-map line,
+-- waypoint dots, direction arrows, minimap line and next-point
+-- marker (built-in, sub-area and custom routes all share DrawRoute
+-- / UpdateMinimapRoute). Mob pins stay gold, travel pin sky blue,
+-- step markers keep their type colors.
+FF.ROUTE_COLORS = {
+  white   = { core = { 1, 1, 1 },          outline = { 0.08, 0.08, 0.08 } },
+  zygor   = { core = { 1, 0.36, 0.02 },    outline = { 0.16, 0.03, 0 } },
+  green   = { core = { 0.35, 1, 0.10 },    outline = { 0.02, 0.18, 0 } },
+  gold    = { core = { 1, 0.82, 0 },       outline = { 0.20, 0.12, 0 } },
+  cyan    = { core = { 0, 0.90, 1 },       outline = { 0, 0.12, 0.20 } },
+  magenta = { core = { 1, 0.25, 0.95 },    outline = { 0.20, 0, 0.18 } },
+}
+-- v1.2.20 route line appearance: preset or custom color-wheel RGB,
+-- thickness 1-8px, opacity 10-100% (solid to see-through). Every
+-- route surface (world-map line/dots/arrows, minimap line/next
+-- marker, refine preview, waypoint-edit overlay) reads this one
+-- style, so Settings changes apply live everywhere.
+FF.ClampRouteValue = function(v, lo, hi, fallback)
+  v = tonumber(v)
+  if not v or v ~= v then return fallback end
+  if v < lo then return lo elseif v > hi then return hi end
+  return v
+end
+FF.RouteStyle = function()
+  local st = (db and db.settings) or {}
+  local key = st.routeColor or "white"
+  local core, outline
+  local custom = st.routeCustomColor
+  if key == "custom" and type(custom) == "table" then
+    local r = FF.ClampRouteValue(custom.r or custom[1], 0, 1, nil)
+    local g = FF.ClampRouteValue(custom.g or custom[2], 0, 1, nil)
+    local b = FF.ClampRouteValue(custom.b or custom[3], 0, 1, nil)
+    if r and g and b then
+      core = { r, g, b }
+      -- Outline flips with luminance so dark custom colors still
+      -- read on parchment and bright ones keep a dark edge.
+      local lum = 0.299 * r + 0.587 * g + 0.114 * b
+      if lum > 0.35 then
+        outline = { r * 0.16, g * 0.16, b * 0.16 }
+      else
+        outline = { 0.92, 0.90, 0.84 }
+      end
+    end
+  end
+  if not core then
+    local c = FF.ROUTE_COLORS[key] or FF.ROUTE_COLORS.white
+    core, outline = c.core, c.outline
+  end
+  local thickness = FF.ClampRouteValue(st.routeThickness, 1, 8, 3.2)
+  local opacity = FF.ClampRouteValue(st.routeOpacity, 0.1, 1, 0.95)
+  return core, outline, thickness, opacity
+end
+FF.RouteColorRGB = function()
+  local core, outline = FF.RouteStyle()
+  return core, outline
+end
+-- Live-apply a style change: redraw armed route/preview/edit
+-- overlay on the map and the minimap line. Settings preview
+-- registers FF._routePreviewUpdate while the tab is built.
+FF.ApplyRouteStyle = function()
+  if RefreshPins then Safe(RefreshPins, false) end
+  if FF.UpdateMinimapRoute then Safe(FF.UpdateMinimapRoute) end
+  if FF._routePreviewUpdate then Safe(FF._routePreviewUpdate) end
+end
+-- Blizzard color wheel for a custom route color. Modern
+-- SetupColorPickerAndShow when present, classic
+-- SetColorRGB/func/cancelFunc otherwise. Live-updates while
+-- dragging; Cancel restores the previous preset/custom color.
+FF.OpenRouteColorPicker = function()
+  if not db or not db.settings then return end
+  if not ColorPickerFrame then
+    Print("Color picker not available on this client - "
+          .. "route color presets still work in Settings.")
+    return
+  end
+  local prevKey = db.settings.routeColor or "white"
+  local prevCustom = db.settings.routeCustomColor
+  if type(prevCustom) == "table" then
+    prevCustom = { r = prevCustom.r or prevCustom[1],
+                   g = prevCustom.g or prevCustom[2],
+                   b = prevCustom.b or prevCustom[3] }
+  else
+    prevCustom = nil
+  end
+  local core = FF.RouteStyle()
+  local function apply(r, g, b)
+    r = FF.ClampRouteValue(r, 0, 1, nil)
+    g = FF.ClampRouteValue(g, 0, 1, nil)
+    b = FF.ClampRouteValue(b, 0, 1, nil)
+    if not (r and g and b) then return end
+    db.settings.routeCustomColor = { r = r, g = g, b = b }
+    db.settings.routeColor = "custom"
+    db.settings.routeColorChosen = true
+    FF.ApplyRouteStyle()
+  end
+  local function cancel()
+    db.settings.routeColor = prevKey
+    db.settings.routeCustomColor = prevCustom
+    FF.ApplyRouteStyle()
+  end
+  local function currentRGB()
+    if ColorPickerFrame.GetColorRGB then
+      return Safe(ColorPickerFrame.GetColorRGB, ColorPickerFrame)
+    end
+    return nil
+  end
+  if ColorPickerFrame.SetupColorPickerAndShow then
+    local info = {
+      r = core[1], g = core[2], b = core[3],
+      opacity = 1, hasOpacity = false,
+      swatchFunc = function() apply(currentRGB()) end,
+      cancelFunc = cancel,
+    }
+    local ok = pcall(ColorPickerFrame.SetupColorPickerAndShow,
+                     ColorPickerFrame, info)
+    if ok then return end
+    -- Setup errored: fall through to the classic API.
+  end
+  ColorPickerFrame.hasOpacity = false
+  ColorPickerFrame.previousValues =
+    { core[1], core[2], core[3] }
+  ColorPickerFrame.func = function() apply(currentRGB()) end
+  ColorPickerFrame.cancelFunc = cancel
+  if ColorPickerFrame.SetColorRGB then
+    Safe(ColorPickerFrame.SetColorRGB, ColorPickerFrame,
+         core[1], core[2], core[3])
+  end
+  if ShowUIPanel then Safe(ShowUIPanel, ColorPickerFrame) end
+  if ColorPickerFrame.Show then
+    Safe(ColorPickerFrame.Show, ColorPickerFrame)
+  end
+end
 
 local function MakePin(i)
   local size = PinSizes()
@@ -1129,12 +1494,15 @@ local function HideAllPins()
   end
   for _, p in ipairs(pinFrames) do p:Hide() end
   HideRouteFrames()
+  if FF.HideTravelPin then FF.HideTravelPin() end
 end
 
 local clearMapBtn = nil  -- small "Clear map" button on the world map
 local UpdateClearMapButton  -- forward
 
 local function ClearPins()
+  if FF.CancelCorpseRun then FF.CancelCorpseRun() end
+  if FF.HideRefinePreview then FF.HideRefinePreview() end
   chainNav = nil  -- manual clear stops chain auto-advance
   if ClearNavTarget then ClearNavTarget() end
   navGen = navGen + 1
@@ -1147,7 +1515,7 @@ local function ClearPins()
   if UpdateClearMapButton then UpdateClearMapButton() end
 end
 
--- v0.3.4 (the tester): one obvious way to wipe everything ForeverFarm drew.
+-- v0.3.4 (tester): one obvious way to wipe everything ForeverFarm drew.
 -- Clears mob pins, route line/markers and node dots and disarms the
 -- farm/route display. A running session is NOT touched.
 local function ClearMap()
@@ -1178,7 +1546,7 @@ end
 
 ----------------------------------------------------------------------
 -- v0.3.0 gathering routes: line + numbered waypoints on the map.
--- Individual node dots are a settings toggle, DEFAULT OFF (the tester:
+-- Individual node dots are a settings toggle, DEFAULT OFF (tester:
 -- they'd flood the map and hide actual nodes).
 ----------------------------------------------------------------------
 local function MakeRouteFrame(i)
@@ -1194,16 +1562,21 @@ local function MakeRouteFrame(i)
   f.dot = dot
   -- ...and a plain bar texture for route segments (a stretched
   -- circle would render as an ellipse, so segments use WHITE8X8).
+  local barOutline = f:CreateTexture(nil, "BACKGROUND")
+  barOutline:SetAllPoints()
+  barOutline:SetTexture("Interface\\Buttons\\WHITE8X8")
+  barOutline:Hide()
+  f.barOutline = barOutline
   local bar = f:CreateTexture(nil, "ARTWORK")
   bar:SetAllPoints()
   bar:SetTexture("Interface\\Buttons\\WHITE8X8")
-  bar:SetVertexColor(PIN_R, PIN_G, PIN_B, 0.8)
   bar:Hide()
   f.bar = bar
   local arrow = f:CreateTexture(nil, "OVERLAY")
   arrow:SetAllPoints()
   arrow:SetTexture("Interface\\AddOns\\ForeverFarm\\Media\\arrow")
-  arrow:SetVertexColor(PIN_R, PIN_G, PIN_B, 0.95)
+  local rc0, _, _, rop0 = FF.RouteStyle()
+  arrow:SetVertexColor(rc0[1], rc0[2], rc0[3], rop0)
   arrow:Hide()
   f.arrow = arrow
   local label = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -1211,10 +1584,11 @@ local function MakeRouteFrame(i)
   f.label = label
   -- line segment (modern Line widget when available)
   if f.CreateLine then
+    local lo = f:CreateLine(nil, "BACKGROUND")
+    if lo then lo:SetThickness(5); f.lineOutline = lo end
     local ln = f:CreateLine(nil, "ARTWORK")
     if ln then
-      ln:SetThickness(2.5)
-      if ln.SetColorTexture then ln:SetColorTexture(PIN_R, PIN_G, PIN_B, 0.8) end
+      ln:SetThickness(3)
       f.line = ln
     end
   end
@@ -1226,11 +1600,13 @@ HideRouteFrames = function()
   for _, f in ipairs(routeFrames) do
     f:Hide()
     if f.line then f.line:Hide() end
+    if f.lineOutline then f.lineOutline:Hide() end
   end
 end
 
 -- Draw route for farm on canvas. Returns waypoint count drawn.
 local function DrawRoute(farm, canvas, w, h, level, scale)
+  local rc, ro, routeThick, routeOpacity = FF.RouteStyle()
   local _, wpSize, nodeSize = PinSizes()
   local wps = farm.waypoints or {}
   local idx = 0
@@ -1250,6 +1626,7 @@ local function DrawRoute(farm, canvas, w, h, level, scale)
     f.dot:SetVertexColor(r, g, b, a)
     f.dot:Show()
     if f.bar then f.bar:Hide() end
+    if f.barOutline then f.barOutline:Hide() end
     if f.arrow then f.arrow:Hide() end
     f.label:SetText(text or "")
     if text and f.label.GetFont and f.label.SetFont then
@@ -1260,6 +1637,7 @@ local function DrawRoute(farm, canvas, w, h, level, scale)
       end
     end
     if f.line then f.line:Hide() end
+    if f.lineOutline then f.lineOutline:Hide() end
     f:Show()
     return f
   end
@@ -1271,7 +1649,7 @@ local function DrawRoute(farm, canvas, w, h, level, scale)
   end
   -- Line segments connecting waypoints in order (closed loop).
   -- v0.3.3 double-draw: modern Line widget AND a rotated texture bar
-  -- per segment. the tester's route rendered nothing on the correct map;
+  -- per segment. tester's route rendered nothing on the correct map;
   -- if either path is broken/subpixel on Forever, the other shows.
   -- (Old fallback also called Frame:SetRotation, which does not
   -- exist - rotation is a Texture method.)
@@ -1281,9 +1659,12 @@ local function DrawRoute(farm, canvas, w, h, level, scale)
   local segs = (farm.path and #farm.path > 1) and farm.path or wps
   for i, wp in ipairs(segs) do
     local nxt = segs[(i % #segs) + 1]
+    if farm.open and i == #segs then nxt = nil end
     if #segs > 1 and nxt then
-      local thick = 2.5 * scale  -- constant on-screen width
-      if thick < 1.5 then thick = 1.5 elseif thick > 8 then thick = 8 end
+      -- User thickness (1-8px), counter-scaled like before so it
+      -- stays constant on screen across map zooms/addons.
+      local thick = routeThick * scale
+      if thick < 1 then thick = 1 elseif thick > 14 then thick = 14 end
       -- (a) Line widget on a canvas-sized frame
       idx = idx + 1
       local f = MakeRouteFrame(idx)
@@ -1296,61 +1677,51 @@ local function DrawRoute(farm, canvas, w, h, level, scale)
       f:SetSize(math.max(w, 1), math.max(h, 1))
       f.dot:Hide()
       if f.bar then f.bar:Hide() end
+      if f.barOutline then f.barOutline:Hide() end
       if f.arrow then f.arrow:Hide() end
       f.label:SetText("")
       if f.line and f.line.SetStartPoint and f.line.SetEndPoint then
         -- Line points are relative to the line's parent frame (f = canvas-sized)
+        -- Dark outline underlay first, colored core on top.
+        if f.lineOutline and f.lineOutline.SetStartPoint then
+          Safe(f.lineOutline.SetStartPoint, f.lineOutline, "TOPLEFT", (wp[1] / 100) * w, -(wp[2] / 100) * h)
+          Safe(f.lineOutline.SetEndPoint, f.lineOutline, "TOPLEFT", (nxt[1] / 100) * w, -(nxt[2] / 100) * h)
+          if f.lineOutline.SetThickness then
+            Safe(f.lineOutline.SetThickness, f.lineOutline, thick + 2.5 * scale)
+          end
+          if f.lineOutline.SetColorTexture then
+            Safe(f.lineOutline.SetColorTexture, f.lineOutline, ro[1], ro[2], ro[3], routeOpacity * 0.95)
+          end
+          f.lineOutline:Show()
+        end
         Safe(f.line.SetStartPoint, f.line, "TOPLEFT", (wp[1] / 100) * w, -(wp[2] / 100) * h)
         Safe(f.line.SetEndPoint, f.line, "TOPLEFT", (nxt[1] / 100) * w, -(nxt[2] / 100) * h)
         if f.line.SetThickness then Safe(f.line.SetThickness, f.line, thick) end
         if f.line.SetColorTexture then
-          Safe(f.line.SetColorTexture, f.line, PIN_R, PIN_G, PIN_B, 0.85)
+          Safe(f.line.SetColorTexture, f.line, rc[1], rc[2], rc[3], routeOpacity)
         end
         f.line:Show()
       end
       f:Show()
-      -- (b) Rotated texture bar between the same two waypoints
-      idx = idx + 1
-      local g = MakeRouteFrame(idx)
-      g:SetParent(canvas)
-      g:SetFrameStrata("HIGH")
-      g:SetFrameLevel(level + 1)
-      g:SetScale(1)
-      local dx = ((nxt[1] - wp[1]) / 100) * w
-      local dy = -((nxt[2] - wp[2]) / 100) * h  -- screen-space (y down)
-      local len = math.sqrt(dx * dx + dy * dy)
-      g:SetSize(math.max(len, 1), thick)
-      g:ClearAllPoints()
-      g:SetPoint("CENTER", canvas, "TOPLEFT",
-        ((wp[1] + nxt[1]) / 200) * w, -((wp[2] + nxt[2]) / 200) * h)
-      g.dot:Hide()
-      if g.arrow then g.arrow:Hide() end
-      if g.bar then
-        g.bar:ClearAllPoints()
-        g.bar:SetAllPoints()
-        g.bar:SetVertexColor(PIN_R, PIN_G, PIN_B, 0.8)
-        if g.bar.SetRotation and atan2 then
-          -- Texture rotation is counter-clockwise in y-up space;
-          -- dy here is y-down, hence atan2(-dy, dx).
-          Safe(g.bar.SetRotation, g.bar, atan2(-dy, dx))
-        end
-        g.bar:Show()
-      end
-      g.label:SetText("")
-      if g.line then g.line:Hide() end
-      g:Show()
+      -- v1.2.11: rotated-bar double-draw REMOVED. Its rotation
+      -- mirrored segments vertically, drawing X crosses over the
+      -- correct Line widget on every route (tester screenshot).
+      -- Line widget alone renders on Forever (arrows/minimap prove it).
     end
   end
   -- direction arrows along the path (every ~1/14 of loop length)
-  if farm.path and #farm.path > 2 and atan2 then
+  if #segs > 2 and atan2 then
     local total, acc, nextAt = 0, 0, 0
     for i, wp in ipairs(segs) do
       local nxt = segs[(i % #segs) + 1]
-      total = total + math.sqrt((nxt[1]-wp[1])^2 + (nxt[2]-wp[2])^2)
+      if not (farm.open and i == #segs) then
+        total = total + math.sqrt((nxt[1]-wp[1])^2 + (nxt[2]-wp[2])^2)
+      end
     end
     nextAt = total / 28
     for i, wp in ipairs(segs) do
       local nxt = segs[(i % #segs) + 1]
+      if farm.open and i == #segs then nxt = wp end
       local dx, dy = nxt[1]-wp[1], nxt[2]-wp[2]
       local len = math.sqrt(dx*dx + dy*dy)
       acc = acc + len
@@ -1364,10 +1735,13 @@ local function DrawRoute(farm, canvas, w, h, level, scale)
         f:SetPoint("CENTER", canvas, "TOPLEFT",
           (((wp[1]+nxt[1])/2) / 100) * w, -(((wp[2]+nxt[2])/2) / 100) * h)
         f.dot:Hide(); if f.bar then f.bar:Hide() end
+        if f.barOutline then f.barOutline:Hide() end
         if f.line then f.line:Hide() end
+        if f.lineOutline then f.lineOutline:Hide() end
         f.label:SetText("")
         if f.arrow then
           f.arrow:ClearAllPoints(); f.arrow:SetAllPoints()
+          f.arrow:SetVertexColor(rc[1], rc[2], rc[3], routeOpacity)
           -- arrow.tga points up; rotate to segment direction
           if f.arrow.SetRotation then
             Safe(f.arrow.SetRotation, f.arrow, atan2(-dx, -dy))
@@ -1380,11 +1754,22 @@ local function DrawRoute(farm, canvas, w, h, level, scale)
   end
   -- numbered waypoint markers on top
   for i, wp in ipairs(wps) do
-    place(wp[1], wp[2], wpSize, "|cff1a1206" .. i .. "|r", PIN_R, PIN_G, PIN_B, PIN_A, 2)
+    place(wp[1], wp[2], wpSize, "|cff1a1206" .. i .. "|r", rc[1], rc[2], rc[3], math.min(1, routeOpacity + 0.02), 2)
+  end
+  -- v1.2.8 custom-route step markers (NPC/slow fall/flight/portal/
+  -- note): bigger, type-colored, lettered, above waypoints.
+  for _, m in ipairs(farm.markers or {}) do
+    local mt = FF.MARKER_TYPES and FF.MARKER_TYPES[m.type]
+    if mt and m.x and m.y then
+      place(m.x, m.y, math.max(wpSize + 5, 17),
+        "|cff1a1206" .. mt.letter .. "|r",
+        mt.r, mt.g, mt.b, 0.97, 3)
+    end
   end
   for i = idx + 1, #routeFrames do
     routeFrames[i]:Hide()
     if routeFrames[i].line then routeFrames[i].line:Hide() end
+    if routeFrames[i].lineOutline then routeFrames[i].lineOutline:Hide() end
   end
   return #wps
 end
@@ -1392,7 +1777,16 @@ end
 -- (Re)position pins for pinsFarm against the CURRENT map state.
 -- Safe to call repeatedly; called on map open, zone change, resize.
 RefreshPins = function(announce)
-  if not pinsFarm then return end
+  if not pinsFarm then
+    -- Travel leg (flight master/dock) pin can still show.
+    local canvas0 = GetMapCanvas()
+    if canvas0 and FF.DrawTravelPin then
+      local mid0, mname0 = CurrentMapInfo()
+      FF.DrawTravelPin(canvas0, canvas0:GetWidth() or 0,
+                       canvas0:GetHeight() or 0, mid0, mname0)
+    end
+    return
+  end
   local farm = pinsFarm
   local canvas = GetMapCanvas()
   if not canvas then
@@ -1413,11 +1807,14 @@ RefreshPins = function(announce)
                           " (id " .. tostring(farm._mapID or farm.mapID) .. ")" }
     -- While navigation retries are pending, stay quiet: TryNavigate
     -- announces success or the explicit failure reason itself.
-    -- Silent while traveling/browsing other maps (the tester flagged
+    -- Silent while traveling/browsing other maps (tester flagged
     -- repeats per zone change). One hint first time EVER only;
     -- lastDraw above carries the detail for /ffarm pins debug.
     local navPending = navState and navState.farm == farm
                        and not navState.done
+    if FF.DrawTravelPin then
+      FF.DrawTravelPin(canvas, w, h, mapID, mapName)
+    end
     if not navPending and db and not db.pinHintSeen then
       db.pinHintSeen = true
       Print("Pins armed for " .. farm.name .. " in " .. farm.zone ..
@@ -1441,12 +1838,23 @@ RefreshPins = function(announce)
       if cs and ws and cs > 0 then scale = ws / cs end
       if scale < 0.4 then scale = 0.4 elseif scale > 4 then scale = 4 end
     end
-    local n = DrawRoute(farm, canvas, w, h, level, scale)
+    local n
+    if FF.editState and FF.editState.farm == farm then
+      HideAllPins()
+      n = #FF.editState.points
+      if FF.DrawEditOverlay then FF.DrawEditOverlay(canvas, w, h) end
+    else
+      n = DrawRoute(farm, canvas, w, h, level, scale)
+      if FF.DrawRefinePreview then FF.DrawRefinePreview(canvas, w, h) end
+    end
     local shownN = 0
     for _, f in ipairs(routeFrames) do if f:IsShown() then shownN = shownN + 1 end end
     lastDraw = { farm = farm.name, kind = "route", n = n,
                  framesShown = shownN,
                  reason = shownN > 0 and "drawn" or "DrawRoute ran but 0 frames shown" }
+    if FF.DrawTravelPin then
+      FF.DrawTravelPin(canvas, w, h, mapID, mapName)
+    end
     local nav = navState and navState.farm == farm and navState or nil
     if announce or (nav and nav.failed and not nav.drawAnnounced) then
       if shownN > 0 then
@@ -1469,15 +1877,15 @@ RefreshPins = function(announce)
   if hbd and hbd.AddWorldMapIconMap and mapID then
     HideAllPins()
     local showFlag = _G.HBD_PINS_WORLDMAP_SHOW_WORLD or 1
-    for i, c in ipairs(farm.coords) do
+    for i, c in ipairs(farm.coords or {}) do
       local p = MakePin(i)
       Safe(hbd.AddWorldMapIconMap, hbd, ADDON, p, mapID, c[1] / 100, c[2] / 100, showFlag)
     end
-    lastDraw = { farm = farm.name, kind = "pins", n = #farm.coords,
-                 framesShown = #farm.coords, reason = "drawn via HereBeDragons" }
+    lastDraw = { farm = farm.name, kind = "pins", n = #(farm.coords or {}),
+                 framesShown = #(farm.coords or {}), reason = "drawn via HereBeDragons" }
     local nav = navState and navState.farm == farm and navState or nil
     if announce or (nav and nav.failed and not nav.drawAnnounced) then
-      Print("Pins drawn: " .. #farm.coords .. " spawn pins for " ..
+      Print("Pins drawn: " .. #(farm.coords or {}) .. " spawn pins for " ..
             farm.name .. " (" .. farm.zone ..
             ") via HereBeDragons. /ffarm pins off to clear.")
       if nav then nav.drawAnnounced = true end
@@ -1495,7 +1903,7 @@ RefreshPins = function(announce)
     if cs and ws and cs > 0 then scale = ws / cs end
     if scale < 0.4 then scale = 0.4 elseif scale > 4 then scale = 4 end
   end
-  for i, c in ipairs(farm.coords) do
+  for i, c in ipairs(farm.coords or {}) do
     local p = MakePin(i)
     p:SetParent(canvas)
     p:SetFrameStrata("HIGH")
@@ -1505,16 +1913,16 @@ RefreshPins = function(announce)
     p:SetPoint("CENTER", canvas, "TOPLEFT", (c[1] / 100) * w, -(c[2] / 100) * h)
     p:Show()
   end
-  for i = #farm.coords + 1, #pinFrames do pinFrames[i]:Hide() end
+  for i = #(farm.coords or {}) + 1, #pinFrames do pinFrames[i]:Hide() end
   local shownN = 0
   for _, pf in ipairs(pinFrames) do if pf:IsShown() then shownN = shownN + 1 end end
-  lastDraw = { farm = farm.name, kind = "pins", n = #farm.coords,
+  lastDraw = { farm = farm.name, kind = "pins", n = #(farm.coords or {}),
                framesShown = shownN,
                reason = shownN > 0 and "drawn" or "0 pin frames shown" }
   local nav = navState and navState.farm == farm and navState or nil
   if announce or (nav and nav.failed and not nav.drawAnnounced) then
     if shownN > 0 then
-      Print("Pins drawn: " .. #farm.coords .. " spawn pins for " ..
+      Print("Pins drawn: " .. #(farm.coords or {}) .. " spawn pins for " ..
             farm.name .. " (" .. farm.zone ..
             "). /ffarm pins off to clear.")
     else
@@ -1527,13 +1935,15 @@ end
 
 -- force=true: show pins on the current map, do not navigate.
 -- Otherwise (Pins button, Start Farm, /ffarm pins): open the world
--- map directly to the farm's zone so the tester can see where to fly,
+-- map directly to the farm's zone so tester can see where to fly,
 -- wherever he currently is.
 local function ShowPins(farm, force)
   if not farm then return end
   selectedFarm = farm
   if not farm.coords or #farm.coords == 0 then
     ClearPins()  -- don't leave a previous farm's pins armed
+    pinsFarm = farm
+    pinsEnabledFor = farm.name
     Print("No spawn coords bundled for " .. farm.name ..
           (farm.kind == "dungeon" and " (dungeon farm — no open-world pins)." or "."))
     if SetNavTarget then SetNavTarget(farm) end
@@ -1573,11 +1983,18 @@ local function NavTargetFor(farm)
   local mapZone = (guide and guide.mapZone) or farm.zone
   local mapID = farm._mapID or ResolveMapID(farm.zone, farm)
   if farm.waypoints and #farm.waypoints > 0 then
+    -- v1.2.0-dev: follow the route PATH segment by segment and join
+    -- at the nearest point (snapped in UpdateNavArrow once the
+    -- player position in-zone is known), never a fixed start point.
     return { farm = farm, zone = farm.zone, mapID = mapID,
              waypoints = farm.waypoints, index = 1,
+             path = (farm.path and #farm.path > 1) and farm.path
+                    or farm.waypoints,
+             pathIndex = 1, joined = false, open = farm.open,
+             markers = farm.markers,
              action = farm.name,
-             sub = "Waypoint 1/" .. #farm.waypoints .. " \194\183 " .. farm.zone,
-             name = farm.name .. " waypoint 1/" .. #farm.waypoints }
+             sub = farm.zone .. " route",
+             name = farm.name }
   end
   local cx, cy = SpawnCenter(farm)
   if cx then
@@ -1605,8 +2022,8 @@ local function TomTomSend(dest)
   if not tt or not tt.AddWaypoint or not dest.mapID then return false end
   if tomtomUid and tt.RemoveWaypoint then Safe(tt.RemoveWaypoint, tt, tomtomUid) end
   local x, y = dest.x, dest.y
-  if dest.waypoints then
-    local wp = dest.waypoints[dest.index or 1]
+  if dest.path then
+    local wp = dest.path[dest.pathIndex or 1]
     x, y = wp[1] / 100, wp[2] / 100
   end
   tomtomUid = Safe(tt.AddWaypoint, tt, dest.mapID, x, y,
@@ -1614,57 +2031,32 @@ local function TomTomSend(dest)
   return tomtomUid ~= nil
 end
 
-SetNavTarget = function(farm)
-  if not farm then return end
-  navDest = NavTargetFor(farm)
-  -- Travel planner: cross-zone, arrow targets the NEXT leg
-  -- (ride to FP/dock, hearth prompt, boat dock), not the farm.
-  local _, plan = TravelPlanText(farm)
-  if plan and plan.legs and plan.legs[1] then
-    local leg = plan.legs[1]
-    local node = ForeverFarmTravel.nodes[leg.to]
-    if node then
-      local farmDest = navDest
-      local leg2 = plan.legs[2]
-      local action, sub
-      if leg.mode == "hearth" then
-        action = "Hearthstone to " .. leg.to
-        sub = leg2 and ("Then " .. (leg2.mode == "gryphon"
-                and ("fly to " .. leg2.to) or ("go to " .. leg2.to)))
-              or farm.name
-      elseif leg.mode == "portal" then
-        action = "Portal to " .. leg.to
-        sub = farm.name
-      elseif leg.mode == "gryphon" then
-        action = "Fly to " .. leg.to
-        sub = farm.name .. " \194\183 " .. farm.zone
-      elseif leg.mode == "boat" then
-        action = "Take the boat to " .. leg.to
-        sub = farm.name .. " \194\183 " .. farm.zone
-      elseif leg2 and leg2.mode == "gryphon" then
-        action = "Go to " .. leg.to
-        sub = "Fly to " .. leg2.to
-      elseif leg2 and leg2.mode == "boat" then
-        action = "Go to " .. leg.to
-        sub = "Boat to " .. leg2.to
-      else
-        action = "Go to " .. leg.to
-        sub = farm.name .. " \194\183 " .. farm.zone
+-- v1.2.2 travel-leg navigation: starting a farm/route/quest in
+-- another zone arms the travel plan leg by leg - ride to the
+-- flight master/dock, Fly: A -> B (one taxi ride, hops compressed),
+-- boat/tram/hearth/portal, final ride into the farm zone, then the
+-- route joins at its nearest point. Legs advance on arrival at the
+-- flight master, on landing (taxi end in the arrival zone), or on
+-- entering the arrival/farm zone; flyover zones never replan.
+FF.NavLegs = function(plan)
+  local legs, i = {}, 1
+  while plan and plan.legs and i <= #plan.legs do
+    local leg = plan.legs[i]
+    if leg.mode == "gryphon" then
+      local from, to, mins = leg.from, leg.to, leg.mins or 0
+      while plan.legs[i + 1] and plan.legs[i + 1].mode == "gryphon" do
+        i = i + 1; to = plan.legs[i].to; mins = mins + (plan.legs[i].mins or 0)
       end
-      navDest = {
-        farm = farm, farmDest = farmDest, isLeg = true, plan = plan,
-        zone = node.zone,
-        mapID = ResolveMapID(node.zone, nil),
-        x = node.x / 100, y = node.y / 100,
-        action = action, sub = sub,
-        name = action .. " -> " .. farm.name,
-      }
-      if leg.mode == "hearth" or leg.mode == "portal" then
-        navDest.zone = plan.curZone  -- prompt here, arrow grey
-        navDest.mapID = nil
-      end
+      legs[#legs + 1] = { mode = "gryphon", from = from, to = to, mins = mins }
+    else
+      legs[#legs + 1] = leg
     end
+    i = i + 1
   end
+  return legs
+end
+
+FF.ShowNavArrow = function()
   if TomTomSend(navDest) then
     if navArrow then navArrow:Hide() end
     return
@@ -1676,13 +2068,209 @@ SetNavTarget = function(farm)
   if navArrow then navArrow:Show() end
 end
 
+-- Arm one travel leg as the nav destination. Departure-targeted
+-- for fly/boat/tram (arrow points at the flight master/dock you
+-- must talk to/board at, text says where it takes you).
+FF.ArmTravelLeg = function(travel, announce)
+  local farm = travel.farm
+  local leg = travel.legs[travel.index]
+  if not leg then
+    -- Travel done: farm/route target, joins route at nearest point.
+    navDest = travel.farmDest
+    if FF.CheckSessionArrival then FF.CheckSessionArrival() end
+    if announce then
+      Print("Arrived in " .. farm.zone .. " - " .. farm.name .. ".")
+    end
+    FF.ShowNavArrow()
+    return
+  end
+  local nextLeg = travel.legs[travel.index + 1]
+  local function thenText()
+    if nextLeg then
+      if nextLeg.mode == "gryphon" then
+        return "Then fly: " .. tostring(nextLeg.from) .. " -> " .. nextLeg.to
+      elseif nextLeg.mode == "boat" then
+        return "Then boat to " .. nextLeg.to
+      elseif nextLeg.mode == "Deeprun Tram" then
+        return "Then Deeprun Tram to " .. nextLeg.to
+      elseif nextLeg.final then
+        return "Then ride into " .. nextLeg.to
+      end
+      return "Then go to " .. nextLeg.to
+    end
+    return "Then " .. farm.name .. " \194\183 " .. farm.zone
+  end
+  local dest = { farm = farm, farmDest = travel.farmDest,
+                 travel = travel, isLeg = true, leg = leg,
+                 plan = travel.plan,
+                 _armedZone = FF.CanonZone((GetRealZoneText
+                   and Safe(GetRealZoneText))
+                   or (GetZoneText and Safe(GetZoneText))) }
+  local function nodeTarget(nodeName)
+    local node = ForeverFarmTravel.nodes[nodeName]
+    if not node then return false end
+    dest.zone = node.mapZone or node.zone
+    dest.mapID = ResolveMapID(dest.zone, nil)
+    dest.x, dest.y = node.x / 100, node.y / 100
+    dest.nodeName = nodeName
+    return true
+  end
+  if leg.mode == "gryphon" then
+    if not nodeTarget(leg.from) then nodeTarget(leg.to) end
+    dest.action = "Fly: " .. tostring(leg.from) .. " -> " .. leg.to
+    dest.sub = "Talk to the flight master at " .. tostring(leg.from)
+               .. " \194\183 " .. thenText()
+  elseif leg.mode == "boat" then
+    if not nodeTarget(leg.from) then nodeTarget(leg.to) end
+    dest.action = "Boat: " .. tostring(leg.from) .. " -> " .. leg.to
+    dest.sub = "Board at the " .. tostring(leg.from) .. " dock"
+               .. " \194\183 " .. thenText()
+  elseif leg.mode == "Deeprun Tram" then
+    if not nodeTarget(leg.from) then nodeTarget(leg.to) end
+    local tn = ForeverFarmTravel.nodes[leg.from]
+    if tn and tn.tramX then dest.x, dest.y = tn.tramX / 100, tn.tramY / 100 end
+    dest.action = "Deeprun Tram: " .. tostring(leg.from) .. " -> " .. leg.to
+    dest.sub = "Board in " .. tostring(leg.from)
+               .. " \194\183 " .. thenText()
+  elseif leg.mode == "hearth" then
+    dest.action = "Hearthstone to " .. leg.to
+    dest.sub = thenText()
+    dest.zone = travel.plan and travel.plan.curZone or farm.zone
+    dest.mapID, dest.x, dest.y = nil, nil, nil
+  elseif leg.mode == "portal" then
+    dest.action = "Portal to " .. leg.to
+    dest.sub = thenText()
+    dest.zone = travel.plan and travel.plan.curZone or farm.zone
+    dest.mapID, dest.x, dest.y = nil, nil, nil
+  elseif leg.final then
+    local fd = travel.farmDest
+    dest.zone = farm.zone
+    dest.mapID = fd and fd.mapID or ResolveMapID(farm.zone, farm)
+    if fd and fd.path and fd.path[1] then
+      dest.x, dest.y = fd.path[1][1] / 100, fd.path[1][2] / 100
+    elseif fd then
+      dest.x, dest.y = fd.x, fd.y
+    end
+    dest.action = "Ride to " .. farm.zone
+    dest.sub = farm.name
+    dest.noYardage = true  -- cross-zone: no "walk N yd" readout
+  else  -- ride to a flight point / dock / city node
+    nodeTarget(leg.to)
+    if nextLeg and nextLeg.mode == "Deeprun Tram" then
+      local tn = ForeverFarmTravel.nodes[leg.to]
+      if tn and tn.tramX then dest.x, dest.y = tn.tramX / 100, tn.tramY / 100 end
+    end
+    if nextLeg and nextLeg.mode == "gryphon" then
+      dest.action = "Go to " .. leg.to .. " flight master"
+    elseif nextLeg and nextLeg.mode == "boat" then
+      dest.action = "Go to " .. leg.to .. " dock"
+    elseif nextLeg and nextLeg.mode == "Deeprun Tram" then
+      dest.action = "Go to " .. leg.to .. " tram"
+    else
+      dest.action = "Go to " .. leg.to
+    end
+    dest.sub = thenText()
+  end
+  dest.name = dest.action .. " -> " .. farm.name
+  navDest = dest
+  if announce then Print("Travel: " .. dest.action .. " (" .. dest.sub .. ")") end
+  FF.ShowNavArrow()
+end
+
+SetNavTarget = function(farm, noTravel)
+  if not farm then return end
+  if FF.corpseRun and not FF._resumingCorpse
+     and FF.CancelCorpseRun then FF.CancelCorpseRun() end
+  navDest = NavTargetFor(farm)
+  if not noTravel then
+    local plan = TravelPlan(farm, true)
+    if plan and plan.legs and plan.legs[1] then
+      FF.ArmTravelLeg({ farm = farm, farmDest = navDest, plan = plan,
+                        legs = FF.NavLegs(plan), index = 1 }, false)
+      return
+    end
+    -- Cross-zone but no plan (unknown start/dest zone): never tell
+    -- the player to walk thousands of yards - name the trip and
+    -- the arrival flight point instead.
+    local curCanon = FF.CanonZone((GetRealZoneText
+      and Safe(GetRealZoneText)) or (GetZoneText and Safe(GetZoneText)))
+    if curCanon and curCanon ~= FF.CanonZone(farm.zone) then
+      local destNode = ForeverFarmTravel
+        and (ForeverFarmTravel.destByZone[farm.zone]
+             or ForeverFarmTravel.destByZone[FF.CanonZone(farm.zone)])
+      navDest.noYardage = true
+      navDest.action = "Travel to " .. farm.zone
+      navDest.sub = destNode and ("Fly to " .. destNode
+                      .. " \194\183 " .. farm.name)
+                    or farm.name
+    end
+  end
+  FF.ShowNavArrow()
+end
+
 ClearNavTarget = function()
   navDest = nil
+  if FF.HideMinimapRoute then FF.HideMinimapRoute() end
+  if FF.HideTravelPin then FF.HideTravelPin() end
   if tomtomUid and _G.TomTom and _G.TomTom.RemoveWaypoint then
     Safe(_G.TomTom.RemoveWaypoint, _G.TomTom, tomtomUid)
   end
   tomtomUid = nil
   if navArrow then navArrow:Hide() end
+end
+
+-- Flight-master/dock pin for the active travel leg, drawn when the
+-- viewed map is the leg target's map (departure FP for fly/boat/
+-- tram, arrival FP on the destination-zone map, etc.).
+FF.HideTravelPin = function()
+  if FF.travelPin then FF.travelPin:Hide() end
+end
+FF.DrawTravelPin = function(canvas, w, h, mapID, mapName)
+  local dest = navDest
+  if not dest or not (dest.isLeg or dest.isCorpse) or not dest.x or not canvas
+     or not w or w <= 0 then
+    FF.HideTravelPin(); return
+  end
+  local match = (mapID and dest.mapID and mapID == dest.mapID)
+    or (mapName and dest.zone
+        and NormZone(mapName) == NormZone(dest.zone))
+  if not match then FF.HideTravelPin(); return end
+  local pin = FF.travelPin
+  if not pin then
+    pin = CreateFrame("Frame", nil, UIParent)
+    pin:SetSize(18, 18)
+    local dot = pin:CreateTexture(nil, "OVERLAY")
+    dot:SetAllPoints()
+    dot:SetTexture(DOT_TEX)
+    dot:SetVertexColor(0.3, 0.85, 1, 0.95)  -- sky blue: travel
+    pin.dot = dot
+    local label = pin:CreateFontString(nil, "OVERLAY")
+    local font = GameFontNormal and GameFontNormal:GetFont()
+                 or "Fonts\\FRIZQT__.TTF"
+    label:SetFont(font, 11, "OUTLINE")
+    label:SetPoint("LEFT", pin, "RIGHT", 2, 0)
+    label:SetTextColor(0.65, 0.9, 1, 1)
+    pin.label = label
+    FF.travelPin = pin
+  end
+  pin:SetParent(canvas)
+  pin:SetFrameStrata("HIGH")
+  if canvas.GetFrameLevel then
+    pin:SetFrameLevel((canvas:GetFrameLevel() or 1) + 120)
+  end
+  pin:ClearAllPoints()
+  pin:SetPoint("CENTER", canvas, "TOPLEFT",
+               dest.x * w, -(dest.y * h))
+  if dest.isCorpse then
+    pin.dot:SetVertexColor(1, 0.25, 0.2, 0.97)  -- red: your body
+    pin.label:SetTextColor(1, 0.55, 0.5, 1)
+    pin.label:SetText("Your body")
+  else
+    pin.dot:SetVertexColor(0.3, 0.85, 1, 0.95)
+    pin.label:SetTextColor(0.65, 0.9, 1, 1)
+    pin.label:SetText(dest.nodeName or dest.action or "")
+  end
+  pin:Show()
 end
 
 -- Player position on a map: returns x, y (0-1) or nil. Secret-guarded.
@@ -1730,39 +2318,348 @@ local function WorldPos(mapID, x, y)
   return nil
 end
 
-local function UpdateNavArrow()
+-- v1.2.0-dev route navigation: advance at minimap tracking range
+-- (~90 yd, Find Minerals/Herbs visibility), not on exact waypoint
+-- contact; arrow follows the path polyline segment by segment.
+local UpdateNavArrow  -- forward (AdvanceRoutePoint uses it)
+FF.TRACK_YD = 90
+FF.NearestPathIndex = function(dest, px, py, mw, mh)
+  local best, bestD = 1, nil
+  for i, pt in ipairs(dest.path or {}) do
+    local dx, dy = (pt[1] / 100 - px) * mw, (pt[2] / 100 - py) * mh
+    local d = dx * dx + dy * dy
+    if not bestD or d < bestD then best, bestD = i, d end
+  end
+  return best
+end
+-- HUD "Next waypoint": skip ahead to the next numbered waypoint.
+FF.AdvanceRoutePoint = function()
+  if FF.corpseRun then
+    Print("Corpse run - route paused until you resurrect.")
+    return
+  end
+  local dest = navDest
+  if not dest or not dest.path then
+    Print("No route active to advance.")
+    return
+  end
+  local mw, mh = MapSizeYards(dest.mapID)
+  local cur = dest.path[dest.pathIndex or 1]
+  local curWp, bestD = 1, nil
+  for i, wp in ipairs(dest.waypoints or {}) do
+    local dx, dy = (wp[1] - cur[1]) * mw / 100, (wp[2] - cur[2]) * mh / 100
+    local d = dx * dx + dy * dy
+    if not bestD or d < bestD then curWp, bestD = i, d end
+  end
+  local nextWp = curWp % #(dest.waypoints or { 1 }) + 1
+  local wp = dest.waypoints[nextWp]
+  dest.pathIndex = FF.NearestPathIndex(dest, wp[1] / 100, wp[2] / 100, mw, mh)
+  dest.index = nextWp
+  dest._lastRouteDist = nil
+  if TomTomSend(dest) then return end
+  UpdateNavArrow()
+end
+
+-- Minimap route line (item 7): segments of the active route path
+-- drawn on the minimap, zoom + rotate-minimap aware, with a green
+-- marker on the next path point.
+FF.minimapFrames = {}
+FF.HideMinimapRoute = function()
+  for _, f in ipairs(FF.minimapFrames) do f:Hide() end
+end
+FF.UpdateMinimapRoute = function()
+  local rc, ro, routeThick, routeOpacity = FF.RouteStyle()
+  local dest = navDest
+  if not Minimap or not dest or (not dest.path and not dest.isCorpse)
+     or (db and db.settings and db.settings.minimapRoute == false) then
+    FF.HideMinimapRoute(); return
+  end
+  local playerMapID = C_Map and C_Map.GetBestMapForUnit
+    and Safe(C_Map.GetBestMapForUnit, "player") or nil
+  local px, py = PlayerMapPos(playerMapID)
+  if not px or playerMapID ~= dest.mapID then
+    FF.HideMinimapRoute(); return
+  end
+  local mw, mh = MapSizeYards(dest.mapID)
+  local radiusPx = (Minimap:GetWidth() or 140) / 2
+  local zoom = (Minimap.GetZoom and Safe(Minimap.GetZoom, Minimap)) or 0
+  local radiusYd = ({ [0] = 233, 200, 166, 133, 100, 66 })[zoom] or 166
+  local pxPerYd = radiusPx / radiusYd
+  local rotate = GetCVar and Safe(GetCVar, "rotateMinimap") == "1"
+  local facing = GetPlayerFacing and Safe(GetPlayerFacing) or 0
+  if facing and IsSecret(facing) then facing = 0 end
+  local facingCW = rotate and -(facing or 0) or 0
+  local function toScreen(pt)
+    local dx = (pt[1] / 100 - px) * mw   -- east yards
+    local dyS = (pt[2] / 100 - py) * mh  -- south yards
+    local r = math.sqrt(dx * dx + dyS * dyS) * pxPerYd
+    local rel = (math.atan2 or math.atan)(dx, -dyS) - facingCW
+    return r * math.sin(rel), -r * math.cos(rel), r
+  end
+  local idx = 0
+  local atan2 = math.atan2 or math.atan
+  local path = dest.path or {}
+  for i = 1, #path do
+    local a, b = path[i], path[i % #path + 1]
+    if dest.open and i == #path then b = a end
+    local ax, ay, ar = toScreen(a)
+    local bx, by, br = toScreen(b)
+    if ar < radiusPx * 1.15 or br < radiusPx * 1.15 then
+      -- clamp endpoints to the minimap circle
+      local function clamp(x, y, r)
+        if r <= radiusPx or r == 0 then return x, y end
+        return x * radiusPx / r, y * radiusPx / r
+      end
+      ax, ay = clamp(ax, ay, ar)
+      bx, by = clamp(bx, by, br)
+      local dx, dy = bx - ax, by - ay
+      local len = math.sqrt(dx * dx + dy * dy)
+      if len > 1 then
+        idx = idx + 1
+        local f = FF.minimapFrames[idx]
+        if not f then
+          f = CreateFrame("Frame", nil, Minimap)
+          local barOutline = f:CreateTexture(nil, "BACKGROUND")
+          barOutline:SetTexture("Interface\\Buttons\\WHITE8X8")
+          f.barOutline = barOutline
+          local bar = f:CreateTexture(nil, "ARTWORK")
+          bar:SetAllPoints()
+          bar:SetTexture("Interface\\Buttons\\WHITE8X8")
+          f.bar = bar
+          local dot = f:CreateTexture(nil, "OVERLAY")
+          dot:SetTexture(DOT_TEX)
+          f.dot = dot
+          FF.minimapFrames[idx] = f
+        end
+        f:SetParent(Minimap)
+        f:SetFrameStrata("MEDIUM")
+        if f.SetFrameLevel and Minimap.GetFrameLevel then
+          Safe(f.SetFrameLevel, f, (Minimap:GetFrameLevel() or 0) + 2)
+        end
+        f:SetSize(len, routeThick)
+        f:ClearAllPoints()
+        f:SetPoint("CENTER", Minimap, "CENTER", (ax + bx) / 2, -(ay + by) / 2)
+        if f.barOutline then
+          f.barOutline:ClearAllPoints()
+          f.barOutline:SetPoint("CENTER")
+          f.barOutline:SetSize(len, routeThick + 2.5)
+          f.barOutline:SetVertexColor(ro[1], ro[2], ro[3], routeOpacity * 0.95)
+          if f.barOutline.SetRotation then
+            Safe(f.barOutline.SetRotation, f.barOutline, atan2(-dy, dx))
+          end
+          f.barOutline:Show()
+        end
+        f.bar:ClearAllPoints(); f.bar:SetAllPoints()
+        f.bar:SetVertexColor(rc[1], rc[2], rc[3], routeOpacity)
+        if f.bar.SetRotation then
+          Safe(f.bar.SetRotation, f.bar, atan2(-dy, dx))
+        end
+        f.bar:Show()
+        f.dot:Hide()
+        f:Show()
+      end
+    end
+  end
+  -- next-point marker
+  local nxt = path[dest.pathIndex or 1]
+  if nxt then
+    local nx, ny, nr = toScreen(nxt)
+    if nr <= radiusPx then
+      idx = idx + 1
+      local f = FF.minimapFrames[idx]
+      if not f then
+        f = CreateFrame("Frame", nil, Minimap)
+        local bar = f:CreateTexture(nil, "ARTWORK")
+        bar:SetAllPoints()
+        bar:SetTexture("Interface\\Buttons\\WHITE8X8")
+        f.bar = bar
+        local dot = f:CreateTexture(nil, "OVERLAY")
+        dot:SetTexture(DOT_TEX)
+        f.dot = dot
+        FF.minimapFrames[idx] = f
+      end
+      f:SetParent(Minimap)
+      f:SetFrameStrata("MEDIUM")
+      if f.SetFrameLevel and Minimap.GetFrameLevel then
+        Safe(f.SetFrameLevel, f, (Minimap:GetFrameLevel() or 0) + 3)
+      end
+      local dotSize = 8 + routeThick
+      f:SetSize(dotSize, dotSize)
+      f:ClearAllPoints()
+      f:SetPoint("CENTER", Minimap, "CENTER", nx, -ny)
+      f.bar:Hide()
+      if f.barOutline then f.barOutline:Hide() end
+      f.dot:ClearAllPoints(); f.dot:SetAllPoints()
+      f.dot:SetVertexColor(rc[1], rc[2], rc[3], math.min(1, routeOpacity + 0.02))
+      f.dot:Show()
+      f:Show()
+    end
+  end
+  -- v1.2.18 corpse marker on the minimap (red dot, clamped to rim
+  -- direction by toScreen radius check: only drawn in range).
+  if dest.isCorpse and dest.x and dest.y then
+    local cx, cy, cr = toScreen({ dest.x * 100, dest.y * 100 })
+    if cr > radiusPx and cr > 0 then
+      cx, cy = cx * radiusPx / cr, cy * radiusPx / cr
+    end
+    idx = idx + 1
+    local f = FF.minimapFrames[idx]
+    if not f then
+      f = CreateFrame("Frame", nil, Minimap)
+      local bar = f:CreateTexture(nil, "ARTWORK")
+      bar:SetAllPoints()
+      bar:SetTexture("Interface\\Buttons\\WHITE8X8")
+      f.bar = bar
+      local dot = f:CreateTexture(nil, "OVERLAY")
+      dot:SetTexture(DOT_TEX)
+      f.dot = dot
+      FF.minimapFrames[idx] = f
+    end
+    f:SetParent(Minimap)
+    f:SetFrameStrata("MEDIUM")
+    if f.SetFrameLevel and Minimap.GetFrameLevel then
+      Safe(f.SetFrameLevel, f, (Minimap:GetFrameLevel() or 0) + 5)
+    end
+    f:SetSize(14, 14)
+    f:ClearAllPoints()
+    f:SetPoint("CENTER", Minimap, "CENTER", cx, -cy)
+    f.bar:Hide()
+    if f.barOutline then f.barOutline:Hide() end
+    f.dot:ClearAllPoints(); f.dot:SetAllPoints()
+    f.dot:SetVertexColor(1, 0.25, 0.2, 0.97)
+    f.dot:Show()
+    f:Show()
+  end
+  -- v1.2.8 step markers on the minimap (type-colored dots)
+  for _, m in ipairs(dest.markers or {}) do
+    local mt = FF.MARKER_TYPES and FF.MARKER_TYPES[m.type]
+    if mt and m.x and m.y then
+      local mx, my, mr = toScreen({ m.x, m.y })
+      if mr <= radiusPx then
+        idx = idx + 1
+        local f = FF.minimapFrames[idx]
+        if not f then
+          f = CreateFrame("Frame", nil, Minimap)
+          local barOutline = f:CreateTexture(nil, "BACKGROUND")
+          barOutline:SetTexture("Interface\\Buttons\\WHITE8X8")
+          f.barOutline = barOutline
+          local bar = f:CreateTexture(nil, "ARTWORK")
+          bar:SetAllPoints()
+          bar:SetTexture("Interface\\Buttons\\WHITE8X8")
+          f.bar = bar
+          local dot = f:CreateTexture(nil, "OVERLAY")
+          dot:SetTexture(DOT_TEX)
+          f.dot = dot
+          FF.minimapFrames[idx] = f
+        end
+        f:SetParent(Minimap)
+        f:SetFrameStrata("MEDIUM")
+        if f.SetFrameLevel and Minimap.GetFrameLevel then
+          Safe(f.SetFrameLevel, f, (Minimap:GetFrameLevel() or 0) + 4)
+        end
+        f:SetSize(13, 13)
+        f:ClearAllPoints()
+        f:SetPoint("CENTER", Minimap, "CENTER", mx, -my)
+        f.bar:Hide()
+        f.dot:ClearAllPoints(); f.dot:SetAllPoints()
+        f.dot:SetVertexColor(mt.r, mt.g, mt.b, 0.97)
+        f.dot:Show()
+        f:Show()
+      end
+    end
+  end
+  for i = idx + 1, #FF.minimapFrames do FF.minimapFrames[i]:Hide() end
+end
+
+-- v1.2.2 nav arrow customization (Settings): size + color presets,
+-- persisted in db.settings, applied live. Facing tint (default on):
+-- aligned = chosen color, turning = yellow, away = red. Tint off:
+-- always the chosen color.
+FF.ARROW_SIZES = { small = 48, medium = 76, large = 104, xl = 140 }
+FF.ARROW_COLORS = {
+  green = { 0.25, 1, 0.3 }, gold = { 1, 0.82, 0 },
+  red = { 1, 0.3, 0.2 }, blue = { 0.3, 0.6, 1 },
+  purple = { 0.7, 0.4, 1 }, white = { 1, 1, 1 },
+}
+FF.ArrowColorRGB = function()
+  local key = db and db.settings and db.settings.navArrowColor or "green"
+  return FF.ARROW_COLORS[key] or FF.ARROW_COLORS.green
+end
+-- v1.2.16: nav text must never wrap into the next line (long farm
+-- names like the Hyjal south loop wrapped over line2/line3).
+-- Single-line, truncated with ellipsis to fit the 340px frame.
+FF.NavFit = function(text, maxChars)
+  text = tostring(text or "")
+  if #text > maxChars then
+    -- trim on a byte boundary that cannot split a UTF-8 sequence
+    local cut = maxChars - 3
+    while cut > 1 do
+      local b = string.byte(text, cut + 1)
+      if not b or b < 128 or b >= 192 then break end
+      cut = cut - 1
+    end
+    text = string.sub(text, 1, cut) .. "..."
+  end
+  return text
+end
+FF.ApplyNavArrowStyle = function()
+  if not navArrow or not navArrow.arrow then return end
+  local key = db and db.settings and db.settings.navArrowSize or "medium"
+  local px = FF.ARROW_SIZES[key] or FF.ARROW_SIZES.medium
+  navArrow.arrow:SetSize(px, px)
+  navArrow:SetSize(340, px + 78)
+  if navArrow.line1 then navArrow.line1:SetPoint("TOP", 0, -(px + 6)) end
+  if navArrow.line2 then navArrow.line2:SetPoint("TOP", 0, -(px + 28)) end
+  if navArrow.line3 then navArrow.line3:SetPoint("TOP", 0, -(px + 48)) end
+  local c = FF.ArrowColorRGB()
+  navArrow.arrow:SetVertexColor(c[1], c[2], c[3], 1)
+  if navDest then UpdateNavArrow() end
+end
+
+UpdateNavArrow = function()
+  if FF.CaptureAlivePos then FF.CaptureAlivePos() end
+  if FF.RefreshCorpseDest then FF.RefreshCorpseDest() end
   if not navArrow or not navDest then return end
   if db and db.settings and db.settings.navArrow == false then
     navArrow:Hide(); return
   end
   local dest = navDest
-  -- Arrived in farm zone / changed zone mid-plan: retarget.
   local curZone = (GetRealZoneText and Safe(GetRealZoneText))
                   or (GetZoneText and Safe(GetZoneText))
-  if dest.isLeg and curZone and curZone ~= dest._lastZone then
-    dest._lastZone = curZone
-    if curZone == dest.farm.zone then
-      SetNavTarget(dest.farm); return
-    elseif dest._armedZone and curZone ~= dest._armedZone then
-      SetNavTarget(dest.farm); return  -- next leg from new zone
-    end
-    dest._armedZone = dest._armedZone or curZone
-  end
-  local tx, ty = dest.x, dest.y
-  if dest.waypoints then
-    local wp = dest.waypoints[dest.index or 1]
-    tx, ty = wp[1] / 100, wp[2] / 100
-    dest.name = dest.farm.name .. " waypoint " ..
-                (dest.index or 1) .. "/" .. #dest.waypoints
-    dest.action = dest.farm.name
-    dest.sub = "Waypoint " .. (dest.index or 1) .. "/" ..
-               #dest.waypoints .. " \194\183 " .. dest.zone
-  end
   local playerMapID = nil
   if C_Map and C_Map.GetBestMapForUnit then
     playerMapID = Safe(C_Map.GetBestMapForUnit, "player")
   end
   local px, py = PlayerMapPos(playerMapID)
+  local tx, ty = dest.x, dest.y
+  if dest.path then
+    -- Join at nearest path point once in-zone (item 6).
+    if px and playerMapID == dest.mapID and not dest.joined then
+      local mw0, mh0 = MapSizeYards(dest.mapID)
+      dest.pathIndex = FF.NearestPathIndex(dest, px, py, mw0, mh0)
+      dest.joined = true
+      dest._lastRouteDist = nil
+    end
+    local pt = dest.path[dest.pathIndex or 1]
+    tx, ty = pt[1] / 100, pt[2] / 100
+    if playerMapID == dest.mapID or not dest.noYardage then
+      dest.name = dest.farm.name
+      dest.action = dest.farm.name
+      dest.sub = dest.zone .. " route" ..
+        (dest.farm.coverage
+          and string.format(" \194\183 %.0f%% coverage", dest.farm.coverage)
+          or "")
+      -- v1.2.8: nearby step marker instruction takes the sub-line
+      -- (and the headline when you are right at it).
+      dest._markerAction = nil
+      if px and playerMapID == dest.mapID and dest.markers
+         and FF.MarkerNavText then
+        local txt, nearAction = FF.MarkerNavText(dest, px, py)
+        if txt then dest.sub = txt end
+        dest._markerAction = nearAction
+      end
+    end
+  end
   local facing = GetPlayerFacing and Safe(GetPlayerFacing) or nil
   if facing and IsSecret(facing) then facing = nil end
   local dist, bearingCW, crossZone = nil, nil, false
@@ -1771,11 +2668,29 @@ local function UpdateNavArrow()
     local dx, dy = (tx - px) * mw, (ty - py) * mh  -- dy: south positive
     dist = math.sqrt(dx * dx + dy * dy)
     bearingCW = (math.atan2 or math.atan)(dx, -dy)  -- clockwise from north
-    -- Route auto-advance within ~30yd (silent; arrow text updates)
-    if dest.waypoints and dist < 30 then
-      dest.index = (dest.index or 1) % #dest.waypoints + 1
-      if TomTomSend(dest) then return end
-      return UpdateNavArrow()
+    -- Route advance at minimap tracking range, or when the player
+    -- has passed the point (distance growing again) - never require
+    -- touching the exact waypoint (item 9).
+    if dest.path then
+      local passed = dest._lastRouteDist and dist < 170
+        and dist > dest._lastRouteDist + 20
+      dest._lastRouteDist = dist
+      if dest.open and (dest.pathIndex or 1) >= #dest.path
+         and dist < FF.TRACK_YD then
+        dest.sub = "Route end - fly back / restart route"
+      elseif dist < FF.TRACK_YD or passed then
+        local guard = 0
+        repeat
+          dest.pathIndex = (dest.pathIndex or 1) % #dest.path + 1
+          guard = guard + 1
+          local pt = dest.path[dest.pathIndex]
+          local ddx, ddy = (pt[1] / 100 - px) * mw, (pt[2] / 100 - py) * mh
+          dist = math.sqrt(ddx * ddx + ddy * ddy)
+        until dist >= FF.TRACK_YD or guard >= #dest.path
+        dest._lastRouteDist = nil
+        if TomTomSend(dest) then return end
+        return UpdateNavArrow()
+      end
     end
   elseif px and playerMapID and dest.mapID then
     crossZone = true
@@ -1788,12 +2703,82 @@ local function UpdateNavArrow()
       bearingCW = (math.atan2 or math.atan)(de, dn)
     end
   end
+  -- Travel-leg advancement (v1.2.2): arrival at the flight
+  -- master/dock, landing from a taxi, or entering the arrival /
+  -- farm zone moves to the next leg; flyover zones never replan.
+  if dest.isLeg and dest.travel then
+    local leg = dest.leg
+    local curCanon = FF.CanonZone(curZone)
+    local farmCanon = FF.CanonZone(dest.farm.zone)
+    local function nodeCanon(name)
+      local n = name and ForeverFarmTravel.nodes[name]
+      return n and FF.CanonZone(n.zone) or nil
+    end
+    local onTaxi = UnitOnTaxi and Safe(UnitOnTaxi, "player") or false
+    local advance, replan = false, false
+    if leg.mode == "gryphon" then
+      if onTaxi then
+        dest._wasTaxi = true
+        dest.action = "Flying: " .. tostring(leg.from) .. " -> " .. leg.to
+        dest.sub = "Landing at " .. leg.to .. " \194\183 " .. dest.farm.name
+      elseif dest._wasTaxi then
+        if curCanon == nodeCanon(leg.to) or curCanon == farmCanon then
+          advance = true
+        else
+          replan = true  -- landed short: replan from here
+        end
+      elseif curCanon == nodeCanon(leg.to) or curCanon == farmCanon then
+        advance = true  -- got there some other way
+      elseif dest._armedZone and curCanon ~= dest._armedZone
+          and curCanon ~= nodeCanon(leg.from) then
+        replan = true  -- walked off somewhere else entirely
+      end
+    elseif leg.mode == "boat" or leg.mode == "Deeprun Tram" then
+      -- Transit zones ignored; only arrival advances.
+      if curCanon == nodeCanon(leg.to) or curCanon == farmCanon then
+        advance = true
+      end
+    elseif leg.mode == "hearth" or leg.mode == "portal" then
+      if dest._armedZone and curCanon ~= dest._armedZone then
+        if curCanon == nodeCanon(leg.to) or curCanon == farmCanon then
+          advance = true
+        else
+          replan = true
+        end
+      end
+    elseif leg.final then
+      if curCanon == farmCanon then advance = true end
+    elseif leg.mode == "ride" then
+      if curCanon == farmCanon then
+        -- Entered the farm zone: skip remaining travel, join route.
+        dest.travel.index = #dest.travel.legs
+        advance = true
+      elseif dist and dist < 60 then
+        advance = true
+      end
+    end
+    if advance then
+      dest.travel.index = dest.travel.index + 1
+      FF.ArmTravelLeg(dest.travel, true)
+      return UpdateNavArrow()
+    elseif replan then
+      SetNavTarget(dest.farm)
+      return UpdateNavArrow()
+    end
+  end
+  -- At your body: prompt resurrect, never auto-clear corpse nav.
+  if dest.isCorpse and dist and dist < 40 and not crossZone
+     and not (FF.corpseRun and FF.corpseRun.inInstance) then
+    dest.sub = "Resurrect here - route resumes after"
+  end
   -- Arrived at a non-route target: flash "Arrived", then hide.
-  if dist and not dest.waypoints and not dest.isLeg and dist < 25
+  if dist and not dest.path and not dest.isLeg and not dest.isCorpse
+     and dist < 25
      and not crossZone then
     if not dest._arrivedAt then dest._arrivedAt = GetTime and GetTime() or 0 end
-    navArrow.arrow:SetVertexColor(0.25, 1, 0.3, 1)
-    navArrow.line1:SetText(dest.action or dest.name)
+    local ac = FF.ArrowColorRGB()
+    navArrow.arrow:SetVertexColor(ac[1], ac[2], ac[3], 1)
+    navArrow.line1:SetText(FF.NavFit(dest.action or dest.name, 40))
     navArrow.line2:SetText("Arrived")
     navArrow.line3:SetText("")
     if (GetTime and GetTime() or 0) - dest._arrivedAt > 3 then
@@ -1810,8 +2795,11 @@ local function UpdateNavArrow()
     local relCW = bearingCW - (-facing)
     navArrow._targetAngle = -relCW
     local err = math.abs((relCW + math.pi) % (2 * math.pi) - math.pi)
-    if err < 0.45 then
-      navArrow.arrow:SetVertexColor(0.25, 1, 0.3, 1)      -- green
+    local tint = not (db and db.settings
+                      and db.settings.navFacingTint == false)
+    local ac = FF.ArrowColorRGB()
+    if not tint or err < 0.45 then
+      navArrow.arrow:SetVertexColor(ac[1], ac[2], ac[3], 1)  -- chosen color
     elseif err < 1.25 then
       navArrow.arrow:SetVertexColor(1, 0.85, 0.2, 1)      -- yellow
     else
@@ -1820,8 +2808,9 @@ local function UpdateNavArrow()
   else
     navArrow._targetAngle = 0
     -- Hearth/portal prompt or cross-continent: no bearing, stay
-    -- green-up; the text carries the instruction.
-    navArrow.arrow:SetVertexColor(0.25, 1, 0.3, 1)
+    -- chosen-color-up; the text carries the instruction.
+    local ac = FF.ArrowColorRGB()
+    navArrow.arrow:SetVertexColor(ac[1], ac[2], ac[3], 1)
   end
   local speed = GetUnitSpeed and Safe(GetUnitSpeed, "player") or nil
   if speed and IsSecret(speed) then speed = nil end
@@ -1832,9 +2821,10 @@ local function UpdateNavArrow()
     secs = math.floor(secs + 0.5)
     return string.format("%d:%02d", math.floor(secs / 60), secs % 60)
   end
-  navArrow.line1:SetText(dest.action or dest.name)
-  navArrow.line2:SetText(dest.sub or dest.zone or "")
-  if dist then
+  navArrow.line1:SetText(FF.NavFit(
+    dest._markerAction or dest.action or dest.name, 40))
+  navArrow.line2:SetText(FF.NavFit(dest.sub or dest.zone or "", 46))
+  if dist and not (crossZone and dest.noYardage) then
     local dc = dist < 150 and "|cffffffff"
                or dist < 600 and "|cffff9d2e" or "|cffff5040"
     navArrow.line3:SetText(dc .. string.format("%d yd", math.floor(dist + 0.5))
@@ -1847,6 +2837,134 @@ local function UpdateNavArrow()
     navArrow.line3:SetText("|cffffd100" .. (dest.zone or "") .. "|r")
   end
   navDest._dist, navDest._bearing = dist, bearingCW
+  local nowT = (GetTime and GetTime()) or 0
+  if nowT - (FF._minimapRouteAt or 0) > 0.1 then
+    FF._minimapRouteAt = nowT
+    pcall(FF.UpdateMinimapRoute)
+  end
+end
+
+
+-- v1.2.21 active-route cache invalidation. NavTargetFor captures
+-- farm.path/farm.waypoints by reference when navigation is armed,
+-- while waypoint edits/refinements/custom rebuilds replace those
+-- tables on the farm. Without this sync the world map showed the
+-- edited line but the minimap/arrow kept following the old table.
+-- Call after any route replacement (and with override points for
+-- the live edit preview). Preserves the current target location
+-- by snapping to the nearest point on the new line.
+FF.SyncActiveRoute = function(farm, pathOverride, waypointsOverride, opts)
+  if not farm or not farm.name then return false end
+  opts = opts or {}
+  local function keyOf(f)
+    if not f or not f.name then return nil end
+    if f.custom and f.customId then return "custom:" .. f.customId end
+    return "route:" .. f.name
+  end
+  local key = keyOf(farm)
+  local function matches(f)
+    return f == farm or (key and keyOf(f) == key)
+  end
+  local path = pathOverride
+    or ((farm.path and #farm.path > 1) and farm.path or farm.waypoints)
+  local wps = waypointsOverride or farm.waypoints or path
+  if not path or #path < 2 or not wps or #wps < 2 then return false end
+  local function copyPoints(points)
+    local out = {}
+    for _, pt in ipairs(points or {}) do out[#out + 1] = { pt[1], pt[2] } end
+    return out
+  end
+  local synced = false
+  -- Canonicalize long-lived farm references (custom rebuilds make
+  -- a fresh farm table for the same route).
+  if matches(pinsFarm) then pinsFarm = farm; synced = true end
+  if matches(selectedFarm) then selectedFarm = farm; synced = true end
+  if session and matches(session.farmRef) then
+    session.farmRef = farm; synced = true
+    local tr = session.routeTrack
+    if tr and tr.key == key and not opts.preview then
+      tr.farmRef = farm
+      tr.baseline = copyPoints(path)
+      tr._gap = true  -- do not learn across the edit boundary
+    end
+  end
+  local seen = {}
+  local function syncDest(dest)
+    if not dest or seen[dest] then return end
+    seen[dest] = true
+    if dest.farmDest then syncDest(dest.farmDest) end
+    if dest.travel and dest.travel.farmDest then
+      syncDest(dest.travel.farmDest)
+    end
+    if not matches(dest.farm) then return end
+    local oldPt = dest.path and dest.path[dest.pathIndex or 1] or nil
+    dest.farm = farm
+    dest.zone = farm.zone or dest.zone
+    dest.mapID = farm._mapID or farm.mapID or dest.mapID
+    dest.waypoints = wps
+    dest.path = path
+    dest.open = farm.open
+    dest.markers = farm.markers
+    dest.name = farm.name
+    if not dest.isLeg and not dest.isCorpse then
+      dest.action = farm.name
+    end
+    if oldPt then
+      local mw, mh = MapSizeYards(dest.mapID)
+      dest.pathIndex = FF.NearestPathIndex(
+        dest, oldPt[1] / 100, oldPt[2] / 100, mw, mh)
+    else
+      dest.pathIndex = math.max(1, math.min(dest.pathIndex or 1, #path))
+    end
+    dest.index = math.max(1, math.min(dest.index or 1, #wps))
+    dest._lastRouteDist = nil
+    dest._arrivedAt = nil
+    synced = true
+  end
+  syncDest(navDest)
+  if FF.corpseRun then syncDest(FF.corpseRun.savedNav) end
+  if not synced then return false end
+  -- Bypass the 0.1s minimap throttle: the edit must show now.
+  FF._minimapRouteAt = 0
+  if FF.UpdateMinimapRoute then pcall(FF.UpdateMinimapRoute) end
+  if navDest and navDest.path and not FF.corpseRun then
+    if FF.ShowNavArrow then FF.ShowNavArrow() end
+    if UpdateNavArrow then pcall(UpdateNavArrow) end
+    -- UpdateNavArrow re-throttles minimap redraws; force one more
+    -- pass so a just-inserted/moved segment is never a tick stale.
+    FF._minimapRouteAt = 0
+    if FF.UpdateMinimapRoute then pcall(FF.UpdateMinimapRoute) end
+  end
+  if opts.redrawMap and RefreshPins then RefreshPins(false) end
+  return true
+end
+-- Re-apply refined overrides to every long-lived reference after
+-- data import/restore/reset replaced db.refinedRoutes wholesale.
+FF.SyncAllActiveRoutes = function()
+  local farms, seen = {}, {}
+  local function add(f)
+    if f and f.waypoints and not seen[f] then
+      seen[f] = true; farms[#farms + 1] = f
+    end
+  end
+  add(session and session.farmRef)
+  add(pinsFarm); add(selectedFarm)
+  add(navDest and navDest.farm)
+  add(navDest and navDest.farmDest and navDest.farmDest.farm)
+  if FF.corpseRun then
+    add(FF.corpseRun.farm)
+    add(FF.corpseRun.savedNav and FF.corpseRun.savedNav.farm)
+  end
+  for _, f in ipairs(farms) do
+    local canonical = f
+    if f.custom and f.customId and FF.CustomFarms then
+      for _, cf in ipairs(FF.CustomFarms()) do
+        if cf.customId == f.customId then canonical = cf break end
+      end
+    end
+    if FF.ApplyRefinedRoute then FF.ApplyRefinedRoute(canonical) end
+    FF.SyncActiveRoute(canonical, nil, nil, { redrawMap = true })
+  end
 end
 
 local function CreateNavArrow()
@@ -1854,7 +2972,7 @@ local function CreateNavArrow()
   -- centered outlined text under it. Drag to move (unless locked
   -- in settings), position/scale persisted.
   local f = CreateFrame("Frame", "ForeverFarmNavArrow", UIParent)
-  f:SetSize(260, 170)
+  f:SetSize(340, 154)
   f:SetFrameStrata("HIGH")
   local pos = db and db.navPos
   if pos and pos.point then
@@ -1881,7 +2999,8 @@ local function CreateNavArrow()
   arrow:SetSize(76, 76)
   arrow:SetPoint("TOP", 0, 0)
   arrow:SetTexture("Interface\\AddOns\\ForeverFarm\\Media\\navarrow")
-  arrow:SetVertexColor(0.25, 1, 0.3, 1)
+  local ac0 = FF.ArrowColorRGB()
+  arrow:SetVertexColor(ac0[1], ac0[2], ac0[3], 1)
   f.arrow = arrow
   local function NavText(size, yOff, r, g, b)
     local t = f:CreateFontString(nil, "OVERLAY")
@@ -1889,17 +3008,27 @@ local function CreateNavArrow()
                  or "Fonts\\FRIZQT__.TTF"
     t:SetFont(font, size, "OUTLINE")
     t:SetPoint("TOP", 0, yOff)
-    t:SetWidth(260)
+    t:SetWidth(340)
     t:SetJustifyH("CENTER")
+    t:SetWordWrap(false)
+    if t.SetMaxLines then Safe(t.SetMaxLines, t, 1) end
     t:SetTextColor(r, g, b, 1)
     t:SetShadowOffset(1, -1)
     t:SetShadowColor(0, 0, 0, 0.9)
     return t
   end
-  f.line1 = NavText(16, -80, 1, 1, 1)
-  f.line2 = NavText(14, -100, 1, 1, 1)
-  f.line3 = NavText(15, -120, 1, 1, 1)
+  f.line1 = NavText(16, -82, 1, 1, 1)
+  f.line2 = NavText(14, -104, 1, 1, 1)
+  f.line3 = NavText(15, -124, 1, 1, 1)
   f._angle, f._targetAngle = 0, 0
+  -- v1.2.2: apply persisted arrow size (text offsets follow)
+  local px0 = FF.ARROW_SIZES[db and db.settings
+              and db.settings.navArrowSize or "medium"] or 76
+  arrow:SetSize(px0, px0)
+  f:SetSize(340, px0 + 78)
+  f.line1:SetPoint("TOP", 0, -(px0 + 6))
+  f.line2:SetPoint("TOP", 0, -(px0 + 28))
+  f.line3:SetPoint("TOP", 0, -(px0 + 48))
   f:SetScript("OnUpdate", function(self, elapsed)
     -- Smooth rotation toward target bearing (shortest arc).
     local diff = ((self._targetAngle or 0) - (self._angle or 0)
@@ -2014,6 +3143,13 @@ if pinWatcher then pinWatcher:SetScript("OnUpdate", function(self, elapsed)
     navState.nextRetry = GetTime() + (NAV_DELAYS[idx + 1] or 1.2)
     TryNavigate(navGen, final)
   end
+  self._trackT = (self._trackT or 0) + elapsed
+  if self._trackT >= 0.5 then
+    self._trackT = 0
+    if FF.TrackRoutePoint then FF.TrackRoutePoint() end
+    if FF.CaptureAlivePos then FF.CaptureAlivePos() end
+    if FF.CheckCorpseState then FF.CheckCorpseState() end
+  end
   if not pinsFarm then return end
   if not WorldMapFrame or not WorldMapFrame:IsShown() then return end
   self._t = (self._t or 0) + elapsed
@@ -2093,6 +3229,7 @@ local function LootLedger(sess)
       vendorCopper = vendor,
       ahUnitCopper = ahUnit,           -- nil = no bundled AH price
       ahCopper = ah,                   -- after 5% cut, nil if unknown
+      gatheredCount = (sess.lootGathered and sess.lootGathered[id]) or 0,
     }
   end
   table.sort(ledger, function(a, b)
@@ -2106,9 +3243,282 @@ local function LootLedger(sess)
   return ledger, vendorTotal, ahTotal, valueTotal, unknown
 end
 
+
+----------------------------------------------------------------------
+-- v1.2.7 node counter (any session type): veins mined, herbs
+-- gathered, corpses skinned - separate tallies + total + rate.
+-- Primary signal is the gather spellcast succeeding; loot lines
+-- are a fallback only (spellcast events may be unavailable or
+-- secret on this client) and are deduped against the spellcast
+-- so one node tap never counts twice: loot within 6s after a
+-- same-profession spellcast is that tap's yield, repeated loot
+-- lines from one tap (ore + stone + crystal) collapse into one
+-- fallback count per 4s, and a spellcast within 3s after a
+-- fallback loot count is the same tap arriving out of order.
+-- Repeated spellcasts each count (multi-tap vein = one count per
+-- completed tap; adjacent nodes/skins are never swallowed).
+-- Fishing is tracked separately and is not a node.
+----------------------------------------------------------------------
+FF.NODE_LABELS = { Mining = "Mining", Herbalism = "Herb",
+                   Skinning = "Skinning", Other = "Other" }
+FF.GATHER_SPELL_IDS = { [2575] = "Mining", [2366] = "Herbalism",
+                        [8613] = "Skinning", [7620] = "Fishing" }
+
+FF.EnsureNodeCounts = function(sess)
+  if not sess then return {} end
+  if type(sess.nodeCounts) ~= "table" then sess.nodeCounts = {} end
+  -- Legacy sessions only had a flat nodesGathered total: keep it
+  -- visible under the session profession (or Other), never lose it.
+  local sum = 0
+  for _, c in pairs(sess.nodeCounts) do sum = sum + (tonumber(c) or 0) end
+  local legacy = tonumber(sess.nodesGathered) or 0
+  if legacy > sum then
+    local prof = sess.prof
+    if prof == "Herb" then prof = "Herbalism" end
+    if not FF.NODE_LABELS[prof] then prof = "Other" end
+    sess.nodeCounts[prof] = (sess.nodeCounts[prof] or 0) + (legacy - sum)
+  end
+  return sess.nodeCounts
+end
+
+FF.NodeTotal = function(sess)
+  local counts, total = FF.EnsureNodeCounts(sess), 0
+  for _, c in pairs(counts) do total = total + (tonumber(c) or 0) end
+  return total
+end
+
+-- "23 (Mining 20, Herb 3)"; plain "0" / "5" when one profession.
+FF.FormatNodeCounts = function(sess)
+  local counts = FF.EnsureNodeCounts(sess)
+  local total, parts = 0, {}
+  for _, prof in ipairs({ "Mining", "Herbalism", "Skinning", "Other" }) do
+    local c = tonumber(counts[prof]) or 0
+    total = total + c
+    if c > 0 then
+      parts[#parts + 1] = FF.NODE_LABELS[prof] .. " " .. c
+    end
+  end
+  if #parts > 1 then
+    return total .. " (" .. table.concat(parts, ", ") .. ")"
+  end
+  return tostring(total)
+end
+
+-- Record one completed gather. source = "spell" | "loot".
+-- Returns true if counted, false if deduped as the same tap.
+FF.RecordNodeHit = function(prof, source, nowOverride)
+  if not session or not prof then return false end
+  if prof == "Herb" then prof = "Herbalism" end
+  local now = nowOverride or (GetTime and Safe(GetTime)) or time()
+  session._nodeDedupe = session._nodeDedupe or {}
+  local last = session._nodeDedupe[prof]
+  if last then
+    local dt = now - (last.at or 0)
+    if source == "loot" and last.source == "spell" and dt >= 0 and dt < 6 then
+      return false  -- this tap's yield, spellcast already counted it
+    end
+    if source == "loot" and last.source == "loot" and dt >= 0 and dt < 4 then
+      return false  -- second loot line from the same tap
+    end
+    if source == "spell" and last.source == "loot" and dt >= 0 and dt < 3 then
+      -- Same tap, spellcast arrived after its loot: upgrade the
+      -- marker so following loot lines dedupe against the spell.
+      last.source, last.at = "spell", now
+      return false
+    end
+  end
+  FF.NoteSessionActivity()
+  if prof == "Fishing" then
+    session.fishingCatches = (session.fishingCatches or 0) + 1
+  else
+    local counts = FF.EnsureNodeCounts(session)
+    counts[prof] = (counts[prof] or 0) + 1
+    session.nodesGathered = FF.NodeTotal(session)
+  end
+  session._nodeDedupe[prof] = { at = now, source = source }
+  session._lastNodeAt, session._lastNodeProf = now, prof
+  return true
+end
+
+-- Classify a looted item name as gather yield (loot fallback).
+-- Returns profession or nil. Leather/hide is weak evidence (mobs
+-- drop it too) - callers only use Skinning fallback on gathering
+-- / free / skinning sessions; ore + herb names are strong.
+FF.HERB_NAMES = { "peacebloom", "silverleaf", "earthroot", "mageroyal",
+  "briarthorn", "swiftthistle", "stranglekelp", "bruiseweed",
+  "wild steelbloom", "grave moss", "kingsblood", "liferoot",
+  "fadeleaf", "goldthorn", "khadgar", "wintersbite", "firebloom",
+  "purple lotus", "arthas", "sungrass", "blindweed", "ghost mushroom",
+  "gromsblood", "golden sansam", "dreamfoil", "mountain silversage",
+  "plaguebloom", "icecap", "black lotus", "marefoil", "demonsage",
+  "bloodthistle", "dreaming glory", "ragveil", "felweed", "mana thistle",
+  "nightmare vine", "terocone", "ancient lichen", "netherbloom" }
+FF.ClassifyGatherLoot = function(name)
+  if not name then return nil end
+  local low = name:lower()
+  if low:find(" ore", 1, true) or low:find("dense stone", 1, true)
+     or low:find("solid stone", 1, true) or low:find("heavy stone", 1, true)
+     or low:find("coarse stone", 1, true) or low:find("rough stone", 1, true)
+     or low == "arcane crystal" or low == "fel crystal"
+     or low == "torbernite" or low:find("dark iron ore", 1, true) then
+    return "Mining"
+  end
+  for _, herb in ipairs(FF.HERB_NAMES) do
+    if low:find(herb, 1, true) then return "Herbalism" end
+  end
+  if low:find("leather", 1, true) or low:find("hide", 1, true) then
+    return "Skinning"
+  end
+  return nil
+end
+
+-- v1.2.3 session timing: travel time is NOT farming time.
+-- Starting a farm in another zone (or across the zone from a
+-- gathering route) puts the session in "travel" phase; the
+-- farming clock starts on arrival - entering the farm zone, or
+-- for gathering routes coming within minimap tracking range of
+-- the route path - or on first farm activity (kill/loot/gather),
+-- whichever comes first. Actual g/hr divides by farming time
+-- only; travel is tracked and shown separately. Once farming
+-- starts the clock keeps running (vendor trips, dungeon resets
+-- count - stop the session to exclude those).
+-- 'Include travel in g/hr' toggle (Settings, default OFF,
+-- persisted): OFF = ranking + HUD actual use at-farm/farming
+-- time only; ON = ranking by effective incl. travel and HUD
+-- actual divides by farming+travel. Session TIMER is
+-- farming-only either way.
+FF.IncludeTravelGph = function()
+  return db and db.settings and db.settings.includeTravelGph
+    and true or false
+end
+
+FF.FormatDuration = function(secs)
+  secs = math.max(0, math.floor(secs or 0))
+  if secs >= 3600 then
+    return string.format("%d:%02d:%02d", math.floor(secs / 3600),
+      math.floor(secs % 3600 / 60), secs % 60)
+  end
+  return string.format("%02d:%02d", math.floor(secs / 60), secs % 60)
+end
+
+FF.SessionTiming = function(sess, now)
+  if not sess then return nil end
+  now = now or time()
+  local total = math.max(0, now - (sess.startedAt or now))
+  -- Legacy/manual sessions with no phase fields: all farming.
+  if not sess.phase and not sess.farmingSince and not sess.travelSince
+      and not sess.farmingSecs and not sess.travelSecs then
+    return { totalSecs = total, farmingSecs = total, travelSecs = 0,
+             phase = "farming", traveling = false }
+  end
+  local farming = sess.farmingSecs or 0
+  local travel = sess.travelSecs or 0
+  if sess.farmingSince then
+    farming = farming + math.max(0, now - sess.farmingSince)
+  end
+  if sess.travelSince then
+    travel = travel + math.max(0, now - sess.travelSince)
+  end
+  local phase = sess.phase
+    or (sess.travelSince and "travel" or "farming")
+  return { totalSecs = total, farmingSecs = farming,
+           travelSecs = travel, phase = phase,
+           traveling = phase == "travel" }
+end
+
+FF.SetSessionPhase = function(phase)
+  if not session or session.phase == phase then return false end
+  local now = time()
+  if session.farmingSince then
+    session.farmingSecs = (session.farmingSecs or 0)
+      + math.max(0, now - session.farmingSince)
+    session.farmingSince = nil
+  end
+  if session.travelSince then
+    session.travelSecs = (session.travelSecs or 0)
+      + math.max(0, now - session.travelSince)
+    session.travelSince = nil
+  end
+  session.phase = phase
+  if phase == "farming" then
+    session.farmingSince = now
+    if not session.farmingStartedAt then
+      session.farmingStartedAt = now
+      session.arrivedAt = now
+      Print("Arrived - farming timer started (travel "
+        .. FF.FormatDuration(session.travelSecs or 0)
+        .. " excluded from g/hr).")
+    end
+  else
+    session.travelSince = now
+  end
+  return true
+end
+
+-- First kill/loot/gather proves arrival even if zone names or
+-- route proximity have not caught up (instance subzones etc.).
+FF.NoteSessionActivity = function()
+  if FF.corpseRun then return end
+  if session and session.phase == "travel" then
+    FF.SetSessionPhase("farming")
+  end
+end
+
+FF.SessionAtFarm = function()
+  if not session or not session.farmZone then return true end
+  local curRaw = (GetRealZoneText and Safe(GetRealZoneText))
+                 or (GetZoneText and Safe(GetZoneText))
+  if FF.CanonZone(curRaw) ~= FF.CanonZone(session.farmZone) then
+    return false
+  end
+  -- Gathering route: in-zone is not arrival if the loop is on
+  -- the far side of the zone - require minimap tracking range
+  -- of the path when player position is readable.
+  local farm = session.farmRef
+  local path = farm and (farm.path or farm.waypoints)
+  if farm and farm.waypoints and #farm.waypoints > 0
+      and path and #path > 0 then
+    local farmMapID = farm.mapID or farm._mapID
+      or (navDest and navDest.farm == farm and navDest.mapID)
+    local playerMapID = C_Map and C_Map.GetBestMapForUnit
+      and Safe(C_Map.GetBestMapForUnit, "player") or nil
+    if playerMapID and farmMapID and playerMapID == farmMapID then
+      local px, py = PlayerMapPos(playerMapID)
+      if px then
+        local mw, mh = MapSizeYards(farmMapID)
+        local bestD = nil
+        for _, pt in ipairs(path) do
+          local dx = (pt[1] / 100 - px) * mw
+          local dy = (pt[2] / 100 - py) * mh
+          local d = dx * dx + dy * dy
+          if not bestD or d < bestD then bestD = d end
+        end
+        return bestD ~= nil
+          and math.sqrt(bestD) <= (FF.TRACK_YD or 90)
+      end
+    end
+  end
+  return true
+end
+
+FF.CheckSessionArrival = function()
+  if FF.corpseRun then return false end
+  if session and session.phase == "travel" and FF.SessionAtFarm() then
+    FF.SetSessionPhase("farming")
+    return true
+  end
+  return false
+end
+
 local function SessionStats()
   if not session then return nil end
-  local secs = math.max(1, time() - session.startedAt)
+  local timing = FF.SessionTiming(session)
+  -- secs = FARMING seconds (travel excluded, v1.2.3); every
+  -- timer/g/hr display downstream reads this.
+  local secs = timing.farmingSecs
+  local includeTravel = FF.IncludeTravelGph()
+  local rateBase = includeTravel and timing.totalSecs or secs
+  local rateSecs = math.max(1, rateBase)
   local kills, ttkSum, ttkN = 0, 0, 0
   for _, k in pairs(session.kills) do
     kills = kills + k.count; ttkSum = ttkSum + k.totalTTK; ttkN = ttkN + k.ttkSamples
@@ -2118,61 +3528,371 @@ local function SessionStats()
   local goldLooted = (session.goldLootedCopper or 0) / 10000
   local lootValue = valueC / 10000
   return {
-    secs = secs, kills = kills,
+    secs = secs, farmingSecs = timing.farmingSecs,
+    travelSecs = timing.travelSecs, totalSecs = timing.totalSecs,
+    phase = timing.phase, traveling = timing.traveling,
+    gphIncludesTravel = includeTravel,
+    kills = kills,
     avgTTK = ttkN > 0 and (ttkSum / ttkN) or nil,
     goldDelta = goldDelta,
-    gph = goldDelta / (secs / 3600),
+    gph = rateBase > 0 and goldDelta / (rateSecs / 3600) or 0,
     goldLooted = goldLooted,
     lootVendor = vendorC / 10000,
     lootAh = ahC / 10000,
     lootValue = lootValue,
     lootUnknown = unknown,
     ledger = ledger,
-    totalGph = (goldLooted + lootValue) / (secs / 3600),
+    totalGph = rateBase > 0 and (goldLooted + lootValue) / (rateSecs / 3600) or 0,
+    estGold = goldLooted + lootValue,
+    nodes = FF.NodeTotal(session),
+    nodeCounts = FF.EnsureNodeCounts(session),
+    nodeText = FF.FormatNodeCounts(session),
+    nodesPerHour = secs > 0 and FF.NodeTotal(session) / (secs / 3600) or 0,
+    fishing = session.fishingCatches or 0,
+    deaths = session.deaths or 0,
+    deathSecs = session.deathSecs or 0,
+    corpseRun = FF.corpseRun ~= nil,
+    items = (function()
+      local n = 0
+      for _, c in pairs(session.loot or {}) do n = n + c end
+      return n
+    end)(),
   }
+end
+
+-- v1.2.12 HUD: fixed user-resized size, pinned title/summary/
+-- buttons, scrollable middle, font fixed on resize (separate
+-- HUD scale + font family/size/color settings).
+FF.HUD_FONTS = {
+  friz = "Fonts\\FRIZQT__.TTF", arial = "Fonts\\ARIALN.TTF",
+  morpheus = "Fonts\\MORPHEUS.TTF", skurri = "Fonts\\skurri.TTF",
+}
+FF.HUD_COLORS = {
+  parchment = { 0.91, 0.86, 0.75, "|cffe8dbbf" },
+  gold = { 1, 0.82, 0, "|cffffd100" },
+  white = { 1, 1, 1, "|cffffffff" },
+  cyan = { 0.45, 0.85, 1, "|cff73d9ff" },
+  green = { 0.45, 1, 0.55, "|cff73ff8c" },
+}
+FF.HudBodyCode = function()
+  local c = FF.HUD_COLORS[(db and db.settings
+    and db.settings.hudTextColor) or "parchment"]
+    or FF.HUD_COLORS.parchment
+  return c[4]
+end
+FF.ApplyHudStyle = function()
+  if not hud then return end
+  local st = (db and db.settings) or {}
+  local font = FF.HUD_FONTS[st.hudFont or "friz"] or FF.FONT
+  local size = math.max(10, math.min(18, st.hudFontSize or 12))
+  local col = FF.HUD_COLORS[st.hudTextColor or "parchment"]
+    or FF.HUD_COLORS.parchment
+  local function set(fs, sz, rgb)
+    if not fs then return end
+    if fs.SetFont then Safe(fs.SetFont, fs, font, sz, "") end
+    if fs.SetShadowOffset then Safe(fs.SetShadowOffset, fs, 1, -1) end
+    if fs.SetShadowColor then Safe(fs.SetShadowColor, fs, 0, 0, 0, 0.85) end
+    if rgb and fs.SetTextColor then
+      fs:SetTextColor(rgb[1], rgb[2], rgb[3], 1)
+    end
+  end
+  set(hud.title, size + 2, FF.GOLD_RGB)
+  set(hud.subtitle, size, col)
+  set(hud.text, size, col)
+  set(hud.summary, size + 2, FF.GOLD_RGB)
+  if hud.targetBtn and hud.targetBtn.label then
+    set(hud.targetBtn.label, size, col)
+  end
+  Safe(hud.SetScale, hud, st.hudScale or 1)
+end
+FF.HudLayout = function()
+  if not hud then return end
+  local w = hud:GetWidth() or 320
+  if hud.scrollChild then
+    hud.scrollChild:SetWidth(math.max(200, w - 36))
+  end
+  if hud.text then hud.text:SetWidth(math.max(200, w - 36)) end
+  if hud.editBtn and hud.addWaypointBtn then
+    local addW = 96
+    hud.addWaypointBtn:SetWidth(addW)
+    hud.editBtn:SetWidth(math.max(110, w - 24 - addW - 6))
+  end
 end
 
 local function UpdateHUD()
   if not hud then return end
   if not session then
-    if db.settings.hudSessionOnly then hud:Hide() end
+    if db and db.settings and db.settings.hudSessionOnly then hud:Hide() end
+    return
+  end
+  -- Hidden HUD (via /ffarm hud hide) stays hidden, session
+  -- keeps running; /ffarm hud show restores it. Loot/timer
+  -- updates must not force it open. Minimize bar is the
+  -- normal way to shrink it - no close button.
+  if db and db.settings and db.settings.hudHidden then
+    hud:Hide()
     return
   end
   hud:Show()
+  FF.CheckSessionArrival()
   local s = SessionStats()
   local mm = math.floor(s.secs / 60); local ss = s.secs % 60
+  -- v1.2.0-dev item 10: minimized compact bar - timer, estimated
+  -- gold so far, actual g/hr. Click bar (or +) to expand back.
+  local minimized = db and db.settings and db.settings.hudMinimized
+  if hud.title then hud.title:SetShown(not minimized) end
+  if hud.stopBtn then hud.stopBtn:SetShown(not minimized) end
+  if hud.lootBtn then hud.lootBtn:SetShown(not minimized) end
+  if hud.targetBtn then hud.targetBtn:SetShown(not minimized) end
+  if hud.mapBtn then hud.mapBtn:SetShown(not minimized
+    and not (session.type == "free")) end
+  -- v1.2.21: HUD waypoint controls for the active route. Edit is
+  -- the primary button; Add waypoint (at your feet) is secondary.
+  local hudRoute = session.farmRef and session.farmRef.waypoints
+    and #session.farmRef.waypoints >= 3
+    and session.type ~= "free"
+  if hud.editBtn then hud.editBtn:SetShown(not minimized and hudRoute) end
+  if hud.addWaypointBtn then
+    hud.addWaypointBtn:SetShown(not minimized and hudRoute)
+  end
+  if hud.scroll then
+    hud.scroll:ClearAllPoints()
+    hud.scroll:SetPoint("TOPLEFT", 12, -54)
+    hud.scroll:SetPoint("BOTTOMRIGHT", -30, hudRoute and 112 or 80)
+  end
+  if hud.summaryDivider then
+    hud.summaryDivider:ClearAllPoints()
+    hud.summaryDivider:SetPoint("BOTTOMLEFT", 12, hudRoute and 76 or 44)
+    hud.summaryDivider:SetPoint("BOTTOMRIGHT", -12, hudRoute and 76 or 44)
+  end
+  if hud.summary then
+    hud.summary:ClearAllPoints()
+    hud.summary:SetPoint("BOTTOMLEFT", 12, hudRoute and 80 or 48)
+    hud.summary:SetPoint("BOTTOMRIGHT", -84, hudRoute and 80 or 48)
+  end
+  if hud.lootBtn then
+    hud.lootBtn:ClearAllPoints()
+    hud.lootBtn:SetPoint("BOTTOMRIGHT", -10, hudRoute and 78 or 46)
+  end
+  if hud.summary then hud.summary:SetShown(not minimized) end
+  if hud.summaryDivider then hud.summaryDivider:SetShown(not minimized) end
+  if hud.subtitle then hud.subtitle:SetShown(not minimized) end
+  if hud.scroll then hud.scroll:SetShown(not minimized) end
+  if hud.lootBtn then hud.lootBtn:SetShown(not minimized) end
+  if hud.minBtn then
+    hud.minBtn:SetText(minimized and "+" or "-")
+    -- v1.2.16: expand "+" pinned to the bar's right end when
+    -- minimized (Stop is hidden, so the expanded -76 offset left
+    -- it floating mid-bar over the text); expanded restores it
+    -- left of Stop.
+    hud.minBtn:ClearAllPoints()
+    if minimized then
+      hud.minBtn:SetPoint("TOPRIGHT", -8, -7)
+    else
+      hud.minBtn:SetPoint("TOPRIGHT", -76, -8)
+    end
+  end
+  if hud.hudGrip then hud.hudGrip:SetShown(not minimized) end
+  if hud.compactBtn then hud.compactBtn:SetShown(minimized and true or false) end
+  if minimized then
+    hud._expandedW = hud._expandedW
+      or (db and db.settings and db.settings.hudWidth) or 320
+    hud._expandedH = hud._expandedH
+      or (db and db.settings and db.settings.hudHeight) or 260
+    if hud.compactText then
+      hud.text = hud.compactText; hud.compactText:Show()
+    end
+    hud.text:ClearAllPoints()
+    hud.text:SetPoint("LEFT", 12, 0)
+    hud.text:SetPoint("RIGHT", -40, 0)
+    if FF.corpseRun then
+      hud.text:SetText(string.format(
+        "|cffff5040Corpse run|r %s· %02d:%02d · %d deaths|r",
+        PARCH, mm, ss, s.deaths))
+    elseif s.traveling then
+      hud.text:SetText(string.format(
+        "%sTravel %s|r %s· farming timer on arrival|r",
+        GOLD, FF.FormatDuration(s.travelSecs), MUTED))
+    else
+      hud.text:SetText(string.format(
+        "%s%02d:%02d|r %s· ~%s est|r %s· %.1fg/hr|r %s· %d nodes%s|r",
+        GOLD, mm, ss, PARCH, Money(s.estGold * 10000), GOLD, s.totalGph,
+        PARCH, s.nodes,
+        s.deaths > 0 and (" · " .. s.deaths .. " deaths") or ""))
+    end
+    local tw = 0
+    if hud.text.GetStringWidth then
+      tw = Safe(hud.text.GetStringWidth, hud.text) or 0
+    end
+    hud:SetSize(math.max(300, math.min(560, tw + 56)), 34)
+    return
+  end
+  if hud.bodyText then hud.text = hud.bodyText end
+  if hud.compactText then hud.compactText:Hide() end
+  hud:SetSize((db and db.settings and db.settings.hudWidth) or 320,
+              (db and db.settings and db.settings.hudHeight) or 260)
+  FF.HudLayout()
+  -- Gathering sessions: nodes + loot value, no kills/gold lines,
+  -- button advances the route instead of targeting (items 4+8).
+  local gathering = session.gathering
+  if hud.targetBtn then
+    if hud.targetBtn.label then
+      hud.targetBtn.label:SetText(gathering and "Next waypoint" or "Target")
+      hud.targetBtn._tip = gathering
+        and { "Next waypoint", "Skip ahead to the next route waypoint." }
+        or (session.type == "free"
+          and { "Target", "Target nearest enemy (/targetenemy)." }
+          or { "Target", "Quick-target the farm mob (macro)." })
+    end
+    if not (InCombatLockdown and Safe(InCombatLockdown)) then
+      Safe(hud.targetBtn.SetAttribute, hud.targetBtn, "macrotext",
+           gathering and ""
+             or (session.type == "free" and "/targetenemy"
+                 or db.currentMacro or "/targetenemy"))
+    end
+  end
+  if hud.title then
+    hud.title:SetText(GOLD .. (session.farm or "Farm") .. "|r")
+  end
+  if hud.subtitle then
+    hud.subtitle:SetText(string.format(
+      "%s%02d:%02d|r %s· %.1fg/hr actual|r",
+      GOLD, mm, ss, FF.HudBodyCode(), s.totalGph))
+  end
+  local BODY = FF.HudBodyCode()
   local lines = {}
-  lines[#lines + 1] = GOLD .. (session.farm or "Farm") .. "|r  " ..
-    string.format("%02d:%02d", mm, ss)
-  lines[#lines + 1] = PARCH .. "Kills " .. s.kills ..
-    (s.avgTTK and string.format("  ·  kill time %.1fs", s.avgTTK) or "") .. "|r"
-  lines[#lines + 1] = PARCH .. "Gold looted " .. Money(s.goldLooted * 10000) .. "|r"
-  lines[#lines + 1] = string.format("%sLoot vendor %s · AH %s|r%s%s|r",
-    PARCH, Money(s.lootVendor * 10000), Money(s.lootAh * 10000), MUTED,
-    s.lootUnknown > 0 and (" (" .. s.lootUnknown .. " vendor-only)") or "")
-  if hud.lootExpanded then
-    for i = 1, math.min(6, #s.ledger) do
+  if session.type == "free" then
+    local curZone = (GetRealZoneText and Safe(GetRealZoneText))
+                    or (GetZoneText and Safe(GetZoneText))
+    if curZone and curZone ~= "" and curZone ~= session.currentZone then
+      session.currentZone = curZone
+      session.zones = session.zones or {}
+      if session.zones[#session.zones] ~= curZone then
+        session.zones[#session.zones + 1] = curZone
+      end
+    end
+    lines[#lines + 1] = MUTED .. "Free roam - started "
+      .. (session.startZone or session.zone or "?")
+      .. ((session.currentZone
+           and session.currentZone ~= session.startZone)
+          and (" - now " .. session.currentZone) or "")
+      .. "|r"
+  end
+  if FF.corpseRun then
+    lines[#lines + 1] = "|cffff5040Corpse run - run back to your body; route paused, timer running|r"
+  end
+  if s.deaths > 0 then
+    lines[#lines + 1] = BODY .. "Deaths " .. s.deaths
+      .. (s.deathSecs > 0 and ("  ·  dead " .. FF.FormatDuration(s.deathSecs)) or "")
+      .. "|r"
+  end
+  if s.traveling then
+    lines[#lines + 1] = MUTED .. "Traveling "
+      .. FF.FormatDuration(s.travelSecs)
+      .. " - farming timer starts on arrival|r"
+  elseif s.travelSecs > 0 then
+    lines[#lines + 1] = MUTED .. "Travel "
+      .. FF.FormatDuration(s.travelSecs)
+      .. " excluded · farming " .. FF.FormatDuration(s.farmingSecs)
+      .. "|r"
+  end
+  -- v1.2.7 node counter on EVERY session type (mob farms and
+  -- custom routes included): total + per-profession split + rate.
+  local nodeLine = BODY .. "Nodes: " .. s.nodeText ..
+    (s.secs >= 60 and string.format("  ·  %.1f/hr", s.nodesPerHour) or "") ..
+    (s.fishing > 0 and ("  ·  Fishing " .. s.fishing) or "") .. "|r"
+  if gathering then
+    lines[#lines + 1] = nodeLine
+    lines[#lines + 1] = BODY .. "Items looted " .. s.items .. "|r"
+  else
+    lines[#lines + 1] = BODY .. "Kills " .. s.kills ..
+      (s.avgTTK and string.format("  ·  kill time %.1fs", s.avgTTK) or "") .. "|r"
+    lines[#lines + 1] = BODY .. "Gold looted " .. Money(s.goldLooted * 10000) .. "|r"
+    lines[#lines + 1] = nodeLine
+  end
+  -- Loot vendor/AH totals live in the highlighted summary line at
+  -- the HUD bottom (item 12), not in the item list text.
+  if hud.lootExpanded or gathering or session.type == "free" then
+    for i = 1, #s.ledger do
       local e = s.ledger[i]
-      lines[#lines + 1] = string.format("%s%s x%d|r %svend %s · AH %s|r",
-        PARCH, e.name, e.count, MUTED, Money(e.vendorCopper),
+      lines[#lines + 1] = string.format("%s%s x%d|r%s %svend %s · AH %s|r",
+        BODY, e.name, e.count,
+        (e.gatheredCount or 0) > 0
+          and (GOLD .. (e.gatheredCount >= e.count and " [gathered]"
+            or (" [gathered x" .. e.gatheredCount .. "]")) .. "|r") or "",
+        MUTED, Money(e.vendorCopper),
         e.ahCopper and Money(e.ahCopper) or "-")
     end
     if #s.ledger == 0 then
       lines[#lines + 1] = MUTED .. "No loot yet.|r"
     end
   end
-  lines[#lines + 1] = string.format("%s%.1fg/hr actual|r%s (gold+loot, proj. %s)|r",
-    GOLD, s.totalGph, MUTED, session.projectedGph and string.format("%.1fg", session.projectedGph) or "?")
+  local projGph = s.gphIncludesTravel
+    and (session.projectedEffGph or session.projectedGph)
+    or session.projectedGph
+  if projGph then
+    lines[#lines + 1] = string.format("%s%.1fg/hr actual|r%s (%s, proj. %.1fg)|r",
+      GOLD, s.totalGph, MUTED,
+      s.gphIncludesTravel and "incl. travel" or "farming time only",
+      projGph)
+  else
+    lines[#lines + 1] = string.format("%s%.1fg/hr actual|r%s (%s)|r",
+      GOLD, s.totalGph, MUTED,
+      s.gphIncludesTravel and "incl. travel" or "farming time only")
+  end
   hud.text:SetText(table.concat(lines, "\n"))
-  hud:SetHeight(math.max(170, 96 + #lines * 14))
+  if hud.scrollChild and hud.text.GetStringHeight then
+    local th = Safe(hud.text.GetStringHeight, hud.text) or (#lines * 16)
+    hud.scrollChild:SetHeight(math.max(40, th + 10))
+  end
+  if hud.summary then
+    hud.summary:SetText(string.format(
+      "%sLoot value|r  %svendor %s|r %s·|r %sAH %s|r%s",
+      GOLD, PARCH, Money(s.lootVendor * 10000), MUTED,
+      GOLD, Money(s.lootAh * 10000),
+      s.lootUnknown > 0 and (MUTED .. " (" .. s.lootUnknown ..
+        " vendor-only)|r") or ""))
+    hud.summary:Show()
+  end
+  if hud.summaryDivider then hud.summaryDivider:Show() end
+  -- fixed user size: middle scrolls, summary/buttons pinned
+end
+
+-- /ffarm hud show|hide|toggle: hide keeps session running,
+-- show restores (also un-minimizes). No close button - the
+-- minimize bar covers shrinking the HUD.
+FF.SetHUDHidden = function(hidden)
+  if db and db.settings then
+    db.settings.hudHidden = hidden and true or false
+    if not hidden then db.settings.hudMinimized = false end
+  end
+  if hidden then
+    if hud then hud:Hide() end
+  else
+    UpdateHUD()
+  end
+end
+FF.ToggleHUD = function()
+  local hidden = db and db.settings and db.settings.hudHidden
+  FF.SetHUDHidden(not hidden)
+  return not hidden
 end
 
 local function CreateHUD()
   local f = CreateFrame("Frame", "ForeverFarmHUD", UIParent, "BackdropTemplate")
-  f:SetSize(270, 170)
-  if db and db.settings and db.settings.hudScale then
-    Safe(f.SetScale, f, db.settings.hudScale)
+  local st = (db and db.settings) or {}
+  if not st.hudWidth and st.hudScale and st.hudScale ~= 1 then
+    st.hudWidth = math.floor(270 * st.hudScale)
+    st.hudScale = 1
   end
+  f:SetSize(st.hudWidth or 320, st.hudHeight or 260)
+  if f.SetResizeBounds then
+    Safe(f.SetResizeBounds, f, 260, 180, 560, 520)
+  elseif f.SetMinResize then
+    Safe(f.SetMinResize, f, 260, 180)
+    Safe(f.SetMaxResize, f, 560, 520)
+  end
+  Safe(f.SetScale, f, st.hudScale or 1)
   f:SetPoint("CENTER", UIParent, "CENTER", 320, 120)
   f:SetMovable(true); f:EnableMouse(true); f:RegisterForDrag("LeftButton")
   f:SetScript("OnDragStart", function(self) self:StartMoving() end)
@@ -2180,33 +3900,151 @@ local function CreateHUD()
   StyleFrame(f)
   local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
   FF.StyleText(title, 14, FF.GOLD_RGB)
-  title:SetPoint("TOPLEFT", 12, -10); title:SetText(GOLD .. "ForeverFarm Session|r")
-  local text = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+  title:SetPoint("TOPLEFT", 12, -10)
+  title:SetPoint("TOPRIGHT", -112, -10)
+  title:SetJustifyH("LEFT"); title:SetWordWrap(false)
+  if title.SetMaxLines then Safe(title.SetMaxLines, title, 1) end
+  title:SetText(GOLD .. "ForeverFarm Session|r")
+  f.title = title
+  local subtitle = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+  FF.StyleText(subtitle, 12, FF.PARCH_RGB)
+  subtitle:SetPoint("TOPLEFT", 12, -32)
+  subtitle:SetPoint("TOPRIGHT", -12, -32)
+  subtitle:SetJustifyH("LEFT"); subtitle:SetWordWrap(false)
+  if subtitle.SetMaxLines then Safe(subtitle.SetMaxLines, subtitle, 1) end
+  f.subtitle = subtitle
+  -- Scrollable middle: pinned title/subtitle above, pinned
+  -- summary + buttons below; loot list scrolls inside.
+  local scroll = CreateFrame("ScrollFrame", nil, f,
+    "UIPanelScrollFrameTemplate")
+  scroll:SetPoint("TOPLEFT", 12, -54)
+  scroll:SetPoint("BOTTOMRIGHT", -30, 80)
+  local scrollChild = CreateFrame("Frame", nil, scroll)
+  scrollChild:SetSize(284, 200)
+  scroll:SetScrollChild(scrollChild)
+  f.scroll = scroll; f.scrollChild = scrollChild
+  local text = scrollChild:CreateFontString(nil, "OVERLAY",
+    "GameFontHighlight")
   FF.StyleText(text, 12, FF.PARCH_RGB)
-  text:SetPoint("TOPLEFT", 12, -30); text:SetPoint("TOPRIGHT", -12, -30)
+  text:SetPoint("TOPLEFT", 0, 0)
+  text:SetWidth(284)
   text:SetJustifyH("LEFT"); text:SetWordWrap(true)
   if text.SetSpacing then Safe(text.SetSpacing, text, 2) end
-  f.text = text
+  f.text = text; f.bodyText = text
+  local compactText = f:CreateFontString(nil, "OVERLAY",
+    "GameFontHighlight")
+  FF.StyleText(compactText, 12, FF.PARCH_RGB)
+  compactText:SetPoint("LEFT", 12, 0)
+  compactText:SetPoint("RIGHT", -40, 0)
+  compactText:SetJustifyH("LEFT"); compactText:SetWordWrap(false)
+  if compactText.SetMaxLines then Safe(compactText.SetMaxLines, compactText, 1) end
+  f.compactText = compactText
+  local summaryDivider = f:CreateTexture(nil, "ARTWORK")
+  summaryDivider:SetHeight(1)
+  summaryDivider:SetPoint("BOTTOMLEFT", 12, 44)
+  summaryDivider:SetPoint("BOTTOMRIGHT", -12, 44)
+  FF.ColorTexture(summaryDivider, 1, 0.82, 0, 0.45)
+  f.summaryDivider = summaryDivider
+  local summary = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+  FF.StyleText(summary, 14, FF.GOLD_RGB)
+  summary:SetPoint("BOTTOMLEFT", 12, 48)
+  summary:SetPoint("BOTTOMRIGHT", -84, 48)
+  summary:SetJustifyH("LEFT")
+  summary:SetWordWrap(false)
+  if summary.SetMaxLines then Safe(summary.SetMaxLines, summary, 1) end
+  f.summary = summary
   local tb = CreateFrame("Button", nil, f, "SecureActionButtonTemplate,UIPanelButtonTemplate")
-  tb:SetSize(230, 24); tb:SetPoint("BOTTOM", 0, 12)
+  tb:SetSize(146, 24); tb:SetPoint("BOTTOMLEFT", 12, 12)
   tb:SetAttribute("type", "macro"); tb:SetAttribute("macrotext", "/targetenemy")
   local tl = tb:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   FF.StyleText(tl, 12, FF.PARCH_RGB)
   tl:SetPoint("CENTER"); tl:SetText("Target")
   tb.label = tl
   f.targetBtn = tb
+  tb._tip = { "Target", "Quick-target the farm mob (macro)." }
+  tb:SetScript("PostClick", function()
+    if session and session.gathering then FF.AdvanceRoutePoint() end
+  end)
+  tb:SetScript("OnEnter", function(self) FF.ShowTip(self, self._tip) end)
+  tb:SetScript("OnLeave", function()
+    if GameTooltip then GameTooltip:Hide() end
+  end)
+  -- Item 11: re-draw current farm/route on world map + open it,
+  -- re-arming pins/route if cleared, session untouched.
+  local mapBtn = GoldButton(f, "Route to map", 88, 24)
+  mapBtn:SetPoint("BOTTOMRIGHT", -12, 12)
+  mapBtn:SetScript("OnClick", function()
+    if session and session.farmRef then
+      ShowPins(session.farmRef)
+    elseif selectedFarm then
+      ShowPins(selectedFarm)
+    else
+      Print("No farm selected - pick one in the panel first (/ffarm).")
+    end
+  end)
+  f.mapBtn = mapBtn
+  mapBtn._tip = FF.BUTTON_TIPS["Route to map"]
+  -- v1.2.21 second HUD button row (route sessions only; UpdateHUD
+  -- reserves the space and pins summary/scroll above it).
+  local editBtn = GoldButton(f, "Edit waypoints", 180, 24)
+  editBtn:SetPoint("BOTTOMLEFT", 12, 44)
+  editBtn:SetScript("OnClick", function()
+    local farm = session and session.farmRef
+    if farm and FF.StartWaypointEdit then
+      FF.StartWaypointEdit(farm)
+    else
+      Print("No active route to edit - start a route farm first.")
+    end
+  end)
+  f.editBtn = editBtn
+  editBtn._tip = FF.BUTTON_TIPS["Edit waypoints"]
+  local addWaypointBtn = GoldButton(f, "Add waypoint", 96, 24)
+  addWaypointBtn:SetPoint("BOTTOMRIGHT", -12, 44)
+  addWaypointBtn:SetScript("OnClick", function()
+    if FF.AddWaypointHere then FF.AddWaypointHere() end
+  end)
+  f.addWaypointBtn = addWaypointBtn
+  addWaypointBtn._tip = FF.BUTTON_TIPS["Add waypoint"]
+  editBtn:Hide(); addWaypointBtn:Hide()
   local stop = GoldButton(f, "Stop", 60, 20)
   stop:SetPoint("TOPRIGHT", -10, -8)
   stop:SetScript("OnClick", function() SlashCmdList["FOREVERFARM"]("stop") end)
-  local lootBtn = GoldButton(f, "Loot ▸", 64, 18)
-  lootBtn:SetPoint("TOPRIGHT", -10, -32)
+  f.stopBtn = stop
+  stop._tip = FF.BUTTON_TIPS["Stop"]
+  -- Minimize to compact bar / expand back (persisted, item 10).
+  local minBtn = GoldButton(f, "-", 24, 20)
+  minBtn:SetPoint("TOPRIGHT", -76, -8)
+  minBtn:SetScript("OnClick", function()
+    if db and db.settings then
+      db.settings.hudMinimized = not db.settings.hudMinimized
+    end
+    UpdateHUD()
+  end)
+  f.minBtn = minBtn
+  minBtn._tip = { "Minimize / expand", "Shrink to a bar: farming timer, est. gold, g/hr, nodes. + (or click bar) expands." }
+  local compactBtn = CreateFrame("Button", nil, f)
+  compactBtn:SetPoint("TOPLEFT", 4, -4)
+  compactBtn:SetPoint("BOTTOMRIGHT", -36, 4)
+  if compactBtn.SetFrameLevel then
+    Safe(compactBtn.SetFrameLevel, compactBtn, (f:GetFrameLevel() or 0) + 5)
+  end
+  compactBtn:SetScript("OnClick", function()
+    if db and db.settings then db.settings.hudMinimized = false end
+    UpdateHUD()
+  end)
+  compactBtn:Hide()
+  f.compactBtn = compactBtn
+  local lootBtn = GoldButton(f, "Loot >", 64, 18)
+  lootBtn:SetPoint("BOTTOMRIGHT", -10, 46)
   lootBtn:SetScript("OnClick", function()
     f.lootExpanded = not f.lootExpanded
-    lootBtn:SetText(f.lootExpanded and "Loot ▾" or "Loot ▸")
+    lootBtn:SetText(f.lootExpanded and "Loot v" or "Loot >")
     UpdateHUD()
   end)
   f.lootBtn = lootBtn
-  -- Drag bottom-right corner to scale the HUD (persisted).
+  lootBtn._tip = { "Loot detail", "Show/hide per-item loot counts and values." }
+  -- Drag corner to resize the fixed HUD frame (persisted).
+  -- Font size does NOT change; see Settings HUD scale/font.
   local grip = CreateFrame("Button", nil, f)
   grip:SetSize(18, 18); grip:SetPoint("BOTTOMRIGHT", -2, 2)
   grip:SetFrameLevel((f:GetFrameLevel() or 0) + 10)
@@ -2222,10 +4060,14 @@ local function CreateHUD()
     if not f._hudSizing then return end
     f._hudSizing = false
     Safe(f.StopMovingOrSizing, f)
-    local scale = math.max(0.75, math.min(1.6, (f:GetWidth() or 270) / 270))
-    f:SetSize(270, math.max(170, f:GetHeight() or 170))
-    Safe(f.SetScale, f, scale)
-    if db and db.settings then db.settings.hudScale = scale end
+    local w = math.max(260, math.min(560, f:GetWidth() or 320))
+    local h = math.max(180, math.min(520, f:GetHeight() or 260))
+    f:SetSize(w, h)
+    f._expandedW, f._expandedH = w, h
+    if db and db.settings then
+      db.settings.hudWidth = w; db.settings.hudHeight = h
+    end
+    FF.HudLayout()
     UpdateHUD()
   end)
   f.hudGrip = grip
@@ -2233,7 +4075,11 @@ local function CreateHUD()
     self._t = (self._t or 0) + elapsed
     if self._t > 1 then self._t = 0; UpdateHUD() end
   end)
+  f:SetScript("OnSizeChanged", function() FF.HudLayout() end)
   f:Hide()
+  hud = f
+  FF.ApplyHudStyle()
+  FF.HudLayout()
   return f
 end
 
@@ -2243,45 +4089,130 @@ local function StartSession(farm)
     return
   end
   local farmName = type(farm) == "table" and farm.name or farm or db.currentMob or "unspecified"
+  -- Projected = at-farm g/hr (FarmValue), never the travel-
+  -- diluted effective rate the panel used to stash in _value.
+  local projected = nil
+  if type(farm) == "table" and farm.kind ~= "free" then
+    projected = FarmValue and (FarmValue(farm)) or farm.gph
+    farm._value = projected
+  end
+  local now = time()
   session = {
     farm = farmName,
+    farmZone = type(farm) == "table" and farm.zone or nil,
     zone = Safe(GetRealZoneText),
-    startedAt = time(),
+    startedAt = now,
+    phase = "travel", travelSince = now,
+    farmingSecs = 0, travelSecs = 0,
     startGold = Safe(GetMoney) or 0,
-    projectedGph = type(farm) == "table" and (farm._value or farm.gph) or nil,
-    kills = {}, loot = {}, lootNames = {}, goldLootedCopper = 0,
+    projectedGph = projected,
+    projectedEffGph = type(farm) == "table" and farm._effValue or nil,
+    farmRef = type(farm) == "table" and farm or nil,
+    kind = type(farm) == "table" and farm.kind or nil,
+    type = (type(farm) == "table" and farm.kind == "free")
+           and "free" or "farm",
+    startZone = Safe(GetRealZoneText) or Safe(GetZoneText),
+    currentZone = Safe(GetRealZoneText) or Safe(GetZoneText),
+    zones = { Safe(GetRealZoneText) or Safe(GetZoneText) },
+    prof = type(farm) == "table" and farm.prof or nil,
+    gathering = type(farm) == "table" and (farm.waypoints ~= nil
+      or farm.kind == "mining" or farm.kind == "herbalism"
+      or farm.kind == "skinning") or false,
+    nodesGathered = 0, nodeCounts = {}, fishingCatches = 0,
+    deaths = 0, deathSecs = 0,
+    kills = {}, loot = {}, lootNames = {}, lootGathered = {},
+    goldLootedCopper = 0,
   }
+  -- Already at the farm (same zone, or on the route): farming
+  -- clock starts now, no travel phase.
+  if FF.SessionAtFarm() then
+    session.phase = "farming"
+    session.travelSince = nil
+    session.farmingSince = now
+    session.farmingStartedAt = now
+    session.arrivedAt = now
+  end
+  if FF.BeginRouteTracking then FF.BeginRouteTracking(farm) end
   db.sessions[#db.sessions + 1] = session
   if db.settings.combatLog and LoggingCombat then
     Safe(LoggingCombat, true)
     Print("Combat logging ON (WoWCombatLog.txt).")
   end
-  Print("Session started: " .. farmName .. ". /ffarm stop to end.")
+  if db and db.settings then db.settings.hudHidden = false end
+  if session.type == "free" then
+    -- StartFreeFarm prints its own line.
+  elseif session.phase == "travel" then
+    Print("Session started: " .. farmName
+      .. ". Traveling - farming timer starts on arrival"
+      .. " (travel excluded from g/hr). /ffarm stop to end.")
+  else
+    Print("Session started: " .. farmName .. ". /ffarm stop to end.")
+  end
   UpdateHUD()
 end
 
 local function StopSession()
   if not session then Print("No session running.") return end
+  FF.CheckSessionArrival()
   local s = SessionStats()
   session.endedAt = time()
+  session.farmingSecs = s.farmingSecs
+  session.travelSecs = s.travelSecs
+  session.farmingSince, session.travelSince = nil, nil
   session.endGold = Safe(GetMoney)
   if db.settings.combatLog and LoggingCombat then Safe(LoggingCombat, false) end
-  Print(string.format("Session ended: %s, %.0f min, %d kills, %+.2fg gold change.",
-    session.farm, s.secs / 60, s.kills, s.goldDelta))
+  Print(string.format("Session ended: %s, %.0f min farming%s, %d kills, %+.2fg gold change.",
+    session.farm, s.farmingSecs / 60,
+    s.travelSecs > 0 and string.format(" (+%s travel excluded)",
+      FF.FormatDuration(s.travelSecs)) or "",
+    s.kills, s.goldDelta))
+  Print(string.format("  Nodes: %s%s%s.",
+    s.nodeText,
+    s.farmingSecs >= 60
+      and string.format(" (%.1f/hr farming)", s.nodesPerHour) or "",
+    s.fishing > 0 and (" · Fishing " .. s.fishing) or ""))
+  if s.deaths > 0 then
+    Print(string.format("  Deaths: %d (dead %s, timer kept running).",
+      s.deaths, FF.FormatDuration(s.deathSecs)))
+  end
+  session._corpseRunAt = nil
+  session.nodesGathered = s.nodes
+  session.nodeCounts = s.nodeCounts
+  session.nodesPerHour = s.nodesPerHour
+  session._nodeDedupe, session._gatherSpellSeen = nil, nil
   Print(string.format("  Gold looted %s · loot vendor %s · loot AH %s%s (after 5%% cut).",
     Money(s.goldLooted * 10000), Money(s.lootVendor * 10000),
     Money(s.lootAh * 10000),
     s.lootUnknown > 0 and (" (" .. s.lootUnknown .. " item types vendor-only, no AH price)") or ""))
-  Print(string.format("  Total %.1fg/hr actual (gold looted + loot value%s).",
+  local projStop = s.gphIncludesTravel
+    and (session.projectedEffGph or session.projectedGph)
+    or session.projectedGph
+  Print(string.format("  Total %.1fg/hr actual (%s%s).",
     s.totalGph,
-    session.projectedGph and string.format(" vs %.1fg projected", session.projectedGph) or ""))
+    s.gphIncludesTravel and "incl. travel" or "farming time only",
+    projStop and string.format(" vs %.1fg projected", projStop) or ""))
+  local routeTrack = session.routeTrack
+  session.routeTrack = nil  -- ridden points never persist raw
+  if routeTrack then
+    session.routeLaps = #(routeTrack.laps or {})
+    session.routePoints = routeTrack.totalPoints or 0
+  end
   session = nil
   pullTimes = {}
+  -- Stop ends the session AND navigation - arrow,
+  -- minimap route, pins/route line, chain auto-advance.
+  -- (Minimize/hide only shrinks/hides HUD; session + nav run on.)
+  ClearPins()
+  if db and db.settings then db.settings.hudHidden = false end
   UpdateHUD()
+  if routeTrack and FF.OfferRouteRefinement then
+    FF.OfferRouteRefinement(routeTrack, "stop")
+  end
 end
 
 local function RecordKill(guid)
   if not session then return end
+  FF.NoteSessionActivity()
   local entry = EntryFromGUID(guid)
   if not entry then return end
   local k = session.kills[entry]
@@ -2302,14 +4233,33 @@ end
 
 local function StartFarm(farm)
   selectedFarm = farm
+  farm._value = FarmValue(farm)  -- at-farm g/hr, not effective
   if farm.kind == "open" then CreateTargetMacro(farm.name) end
-  if db.settings.pins then ShowPins(farm) end
   if session then StopSession() end
+  if db.settings.pins then ShowPins(farm)
+  else SetNavTarget(farm) end  -- travel nav even with pins off
   StartSession(farm)
   if panel then panel:Hide() end
-  farm._value = FarmValue(farm)
   Print("Farming " .. farm.name .. " (" .. farm.zone .. ", ~" ..
         string.format("%.1f", farm._value) .. "g/hr projected, stacked).")
+end
+
+-- v1.2.5 Free Farm: session HUD for doing your own thing - no
+-- selected farm, route, pins or navigation. Farming timer runs
+-- from the start (no travel phase, no projection); kills, loot
+-- counts, vendor/AH value and actual g/hr tracked as usual.
+FF.StartFreeFarm = function()
+  if session then StopSession() end  -- also stops old navigation
+  ClearPins()  -- no route/pins/nav carryover into free roam
+  selectedFarm = nil
+  local zone = Safe(GetRealZoneText) or Safe(GetZoneText)
+               or "Unknown zone"
+  StartSession({ name = "Free Farm - " .. zone,
+                 kind = "free", zone = zone })
+  if panel then panel:Hide() end
+  Print("Free Farm in " .. zone
+        .. " - timer, kills, loot value and g/hr on the HUD."
+        .. " Target button = nearest enemy. /ffarm stop to end.")
 end
 
 ----------------------------------------------------------------------
@@ -2320,7 +4270,7 @@ local RARITY = { [0] = "ff9d9d9d", [1] = "ffffffff", [2] = "ff1eff00",
 
 
 ----------------------------------------------------------------------
--- v0.3.1 total-value stacking (the tester's ranking principle):
+-- v0.3.1 total-value stacking (tester's ranking principle):
 -- a farm's value = mob drops (incl. cloth/vendor in base gph)
 --   + skinning yield (only if character knows Skinning)
 --   + opportunistic nearby gathering nodes (only if character knows
@@ -2520,7 +4470,7 @@ FarmValue = function(farm)
 end
 
 
--- v0.4.0 session-length ranking (the tester): effective value for the
+-- v0.4.0 session-length ranking (tester): effective value for the
 -- chosen session = farm g/hr x farm minutes after travel+setup;
 -- effective g/hr spreads that over the whole session incl. travel.
 local travelMinCache = {}
@@ -2528,36 +4478,104 @@ local function TravelMinutes(farm)
   local curZone = (GetRealZoneText and Safe(GetRealZoneText))
                   or (GetZoneText and Safe(GetZoneText)) or "?"
   local _, _, hearthReady = HearthInfo()
-  local key = farm.zone .. "|" .. curZone .. "|" .. tostring(hearthReady)
-  if travelMinCache[key] ~= nil then return travelMinCache[key] end
+  local knownN = 0
+  if db and db.knownTaxi then
+    for _ in pairs(db.knownTaxi) do knownN = knownN + 1 end
+  end
+  local key = farm.zone .. "|" .. curZone .. "|"
+    .. tostring(hearthReady) .. "|" .. knownN
+  local cached = travelMinCache[key]
+  if cached ~= nil then return cached.mins, cached.fpUnknown end
   local plan = TravelPlan(farm, true)
   local mins = plan and plan.totalMin or 0
-  travelMinCache[key] = mins
-  return mins
+  local fpUnknown = plan and plan.fpUnknown or false
+  travelMinCache[key] = { mins = mins, fpUnknown = fpUnknown }
+  return mins, fpUnknown
 end
 local function EffectiveValue(farm)
   local value = FarmValue(farm)
   local sessionMin = (db and db.settings and db.settings.sessionMinutes) or 60
-  local travel = TravelMinutes(farm)
+  local travel, travelFpUnknown = TravelMinutes(farm)
   local setup = farm.kind == "dungeon" and 3 or 2
   local farmMin = math.max(0, sessionMin - travel - setup)
   local netGold = value * farmMin / 60
   local effGph = sessionMin > 0 and netGold / (sessionMin / 60) or 0
   return effGph, {
-    value = value, sessionMin = sessionMin, travelMin = travel,
+    value = value, farmGph = value, effGph = effGph,
+    sessionMin = sessionMin, travelMin = travel,
     setupMin = setup, farmMin = farmMin, netGold = netGold,
+    travelFpUnknown = travelFpUnknown,
     travelHeavy = sessionMin > 0 and (travel / sessionMin) > 0.4,
   }
+end
+
+-- v1.2.4 column-header sorting: click a column header to sort,
+-- click again to flip direction. Persisted per list.
+FF.SORT_DEFAULTS = {
+  farms = { key = "gph", dir = -1 },
+  favorites = { key = "gph", dir = -1 },
+  dunggold = { key = "gph", dir = -1 },
+  quests = { key = "gold", dir = -1 },
+  reps = { key = "rep", dir = 1 },
+  profs = { key = "profit", dir = -1 },
+}
+FF.GetSort = function(list)
+  local d = FF.SORT_DEFAULTS[list] or { key = "name", dir = 1 }
+  local saved = db and db.settings and db.settings.sortModes
+                and db.settings.sortModes[list]
+  if type(saved) == "table" and saved.key then
+    return { key = saved.key, dir = saved.dir == 1 and 1 or -1 }
+  end
+  return { key = d.key, dir = d.dir }
+end
+FF.ToggleSort = function(list, key, defaultDir)
+  if not (db and db.settings) then return end
+  db.settings.sortModes = db.settings.sortModes or {}
+  local cur = FF.GetSort(list)
+  if cur.key == key then
+    db.settings.sortModes[list] = { key = key, dir = -cur.dir }
+  else
+    db.settings.sortModes[list] =
+      { key = key, dir = defaultDir or -1 }
+  end
+end
+-- Generic comparator: values via keyFn(a)/keyFn(b), nils last-ish
+-- (treated as -inf numeric / "" string by callers), name tiebreak.
+FF.SortBy = function(rows, sort, keyFn, nameFn)
+  table.sort(rows, function(a, b)
+    local av, bv = keyFn(a), keyFn(b)
+    if av ~= bv then
+      if sort.dir >= 0 then return av < bv end
+      return av > bv
+    end
+    return (nameFn and nameFn(a) or "") < (nameFn and nameFn(b) or "")
+  end)
+end
+FF.TravelColText = function(mins, fpUnknown)
+  if mins and mins > 0 then
+    return string.format("~%.0fm%s", mins, fpUnknown and "*" or "")
+  end
+  return "in zone"
+end
+-- Right-aligned tabular column text on a row header.
+FF.AddColumnText = function(headerBtn, text, rightOffset, width, muted)
+  local fs = headerBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  FF.StyleText(fs, 12, muted and FF.MUTED_RGB or FF.PARCH_RGB, true)
+  fs:SetPoint("TOPRIGHT", -rightOffset, -7)
+  fs:SetWidth(width or 64)
+  fs:SetJustifyH("RIGHT"); fs:SetWordWrap(false)
+  if fs.SetMaxLines then Safe(fs.SetMaxLines, fs, 1) end
+  fs:SetText((muted and MUTED or PARCH) .. text .. "|r")
+  return fs
 end
 
 local function FilteredFarms()
   local out = {}
   local data = {}
   for _, f in ipairs((ForeverFarmData and ForeverFarmData.farms) or {}) do
-    -- old modeled mining entries superseded by computed routes,
-    -- except Mount Hyjal (no node data in reference set)
-    if not (f.kind == "mining" and f.zone ~= "Mount Hyjal"
-            and ForeverFarmRoutes) then
+    -- old modeled mining entries superseded by computed routes
+    -- (v1.2.2: Mount Hyjal now has sub-area routes too)
+    if not (f.kind == "mining" and ForeverFarmRoutes) then
       data[#data + 1] = f
     end
   end
@@ -2567,13 +4585,23 @@ local function FilteredFarms()
   for _, f in ipairs((ForeverFarmClassFarms and ForeverFarmClassFarms.farms) or {}) do
     data[#data + 1] = f
   end
+  for _, f in ipairs(FF.CustomFarms()) do  -- v1.2.6 recorded/imported
+    data[#data + 1] = f
+  end
   for _, f in ipairs(data) do
-    local kindOk = filterKind == "all" or filterKind == "rotation"
+    if FF.ApplyRefinedRoute then FF.ApplyRefinedRoute(f) end
+    local typeOk = filterKind == "all" or filterKind == "rotation"
+      or (filterKind == "custom" and f.custom)
       or f.kind == filterKind
       or (filterKind == "skinning" and f.skin ~= nil)
+    local kindOk = typeOk
+      and (panelTab ~= "favorites" or FF.IsFavorite(f))
     local searchOk = searchText == "" or
       f.name:lower():find(searchText, 1, true) or
-      f.zone:lower():find(searchText, 1, true)
+      f.zone:lower():find(searchText, 1, true) or
+      (f.custom and ("custom " .. (f.customKind or "") .. " "
+        .. (f.author or "") .. " " .. (f.notes or ""))
+        :lower():find(searchText, 1, true))
     if not searchOk then
       for _, d in ipairs(f.drops or {}) do
         if d.name:lower():find(searchText, 1, true) then searchOk = true break end
@@ -2610,16 +4638,45 @@ local function FilteredFarms()
   end
   travelMinCache = {}
   for _, f in ipairs(out) do
-    f._value, f._eff = EffectiveValue(f)
+    -- _value = at-farm g/hr (primary ranking + header, v1.2.3);
+    -- _effValue = effective incl. travel for the chosen session
+    -- length, shown labeled in the expanded row only.
+    f._effValue, f._eff = EffectiveValue(f)
+    f._value = f._eff.value
+    f._travelMin = f._eff.travelMin or 0
   end
-  table.sort(out, function(a, b) return (a._value or 0) > (b._value or 0) end)
+  -- Ranking key follows the toggle: at-farm g/hr by default,
+  -- effective incl. travel when 'Include travel in g/hr' is on.
+  local function rankKey(f)
+    return FF.IncludeTravelGph() and (f._effValue or 0)
+      or (f._value or 0)
+  end
+  local farmSort = FF.GetSort(panelTab == "favorites"
+                              and "favorites" or "farms")
+  local function farmCmp(a, b)
+    local av, bv
+    if farmSort.key == "name" then
+      av, bv = a.name:lower(), b.name:lower()
+    elseif farmSort.key == "travel" then
+      av, bv = a._travelMin or 0, b._travelMin or 0
+    else
+      av, bv = rankKey(a), rankKey(b)
+    end
+    if av ~= bv then
+      if farmSort.dir >= 0 then return av < bv end
+      return av > bv
+    end
+    if rankKey(a) ~= rankKey(b) then return rankKey(a) > rankKey(b) end
+    return a.name:lower() < b.name:lower()
+  end
+  table.sort(out, farmCmp)
   if filterKind == "rotation" and #out > 0 then
     -- Rotation trio: 3 varied farms (different zone + type) within
     -- ~15% of top stacked g/hr, shuffled by seed so sessions vary.
-    local top = out[1]._value
+    local top = rankKey(out[1])
     local pool, rest = {}, {}
     for _, f in ipairs(out) do
-      if f._value >= top * 0.85 then pool[#pool + 1] = f
+      if rankKey(f) >= top * 0.85 then pool[#pool + 1] = f
       else rest[#rest + 1] = f end
     end
     local seed = (db and db.rotationSeed) or 1
@@ -2653,7 +4710,7 @@ local function FilteredFarms()
         if not dup then trio[#trio + 1] = f end
       end
     end
-    table.sort(trio, function(a, b) return a._value > b._value end)
+    table.sort(trio, farmCmp)
     return trio
   end
   return out
@@ -2663,17 +4720,2993 @@ local RefreshPanel  -- forward
 
 -- v0.9.0 tab state: panelTab is the visible tab; filterKind stays
 -- the list kind the row builders expect (farm type on Farms tab).
+-- v1.2.0-dev favorites: starred farms persist in db.favorites
+-- (farm name -> true) and get their own tab with live prices.
+FF.IsFavorite = function(farm)
+  return db and db.favorites and farm and db.favorites[farm.name]
+    and true or false
+end
+FF.ToggleFavorite = function(farm)
+  if not db or not farm then return end
+  db.favorites = db.favorites or {}
+  if db.favorites[farm.name] then db.favorites[farm.name] = nil
+  else db.favorites[farm.name] = true end
+  RefreshPanel()
+end
+
 local function SetPanelTab(tab)
-  local valid = { farms = true, quests = true, reps = true,
-                  profs = true, settings = true }
+  if tab == "quests" then tab = "dungeons" end  -- v1.2.0-dev rename
+  local valid = { farms = true, favorites = true, dungeons = true,
+                  reps = true, profs = true, settings = true }
   if not valid[tab] then tab = "farms" end
   panelTab = tab
   if db and db.settings then db.settings.panelTab = tab end
-  if tab == "farms" then filterKind = farmKind
+  if tab == "farms" or tab == "favorites" then filterKind = farmKind
   elseif tab == "settings" then filterKind = "settings"
   else filterKind = tab end
   if panel and panel:IsShown() then RefreshPanel() end
 end
+
+
+
+
+----------------------------------------------------------------------
+-- v1.2.8 custom routes, multi-lap + markers: keep recording lap
+-- after lap and the save builds an optimized consensus centerline
+-- (node detours pruned); step markers (talk to NPC / slow fall /
+-- flight / portal / note) ride along on map, minimap, nav arrow
+-- and the FFROUTE2 share string (FFROUTE1 still imports).
+-- v1.2.6 custom routes: record your own loop in game, save it to
+-- SavedVariables, run it like a built-in route (line/minimap/nav/
+-- HUD/star), and share it with friends as a copy/paste string.
+-- Sharing is manual copy/paste only (ToS-safe, no automation, no
+-- addon-to-addon comms). Imported strings are fully validated
+-- (prefix, checksum, field lengths, kind whitelist, waypoint
+-- count/coords) before anything is saved.
+----------------------------------------------------------------------
+FF.CUSTOM_KINDS = { mining = "Mining", herbalism = "Herbalism",
+                    mob = "Mob", free = "Free" }
+FF.customFarms = {}
+FF.recording = nil
+FF.pendingRoute = nil
+
+-- v1.2.8 step markers: an instruction pinned to a spot on the
+-- route (e.g. talk to the slow-fall NPC at the diving board).
+FF.MARKER_TYPES = {
+  npc      = { label = "Talk to NPC", letter = "!",
+               verb = "Talk to", r = 1, g = 0.85, b = 0.2 },
+  slowfall = { label = "Slow Fall", letter = "S",
+               verb = "Get Slow Fall", r = 0.45, g = 0.85, b = 1 },
+  flight   = { label = "Flight point", letter = "F",
+               verb = "Flight point", r = 0.3, g = 0.95, b = 0.55 },
+  portal   = { label = "Portal", letter = "P",
+               verb = "Take portal", r = 0.75, g = 0.45, b = 1 },
+  note     = { label = "Note", letter = "?",
+               verb = "Note", r = 1, g = 0.55, b = 0.3 },
+}
+FF.MARKER_ORDER = { "npc", "slowfall", "flight", "portal", "note" }
+FF.MarkerInstruction = function(m)
+  local mt = FF.MARKER_TYPES[m and m.type] or FF.MARKER_TYPES.note
+  local label = tostring((m and m.label) or "")
+  if label ~= "" then return mt.verb .. ": " .. label end
+  return mt.label
+end
+-- Validate/cap a marker list from recording, SavedVariables or an
+-- imported string. Same type+label within ~50 yd dedupes (marker
+-- dropped every lap collapses to one).
+FF.NormalizeMarkers = function(list, mapID)
+  local out = {}
+  if type(list) ~= "table" then return out end
+  local mw, mh = MapSizeYards(mapID)
+  for _, m in ipairs(list) do
+    if type(m) == "table" and FF.MARKER_TYPES[m.type]
+       and type(m.x) == "number" and type(m.y) == "number"
+       and m.x >= 0 and m.x <= 100 and m.y >= 0 and m.y <= 100 then
+      local label = tostring(m.label or ""):sub(1, 60)
+      local dup = false
+      for _, o in ipairs(out) do
+        if o.type == m.type and o.label == label then
+          local dx, dy = (m.x - o.x) * mw / 100, (m.y - o.y) * mh / 100
+          if dx * dx + dy * dy < 2500 then dup = true break end
+        end
+      end
+      if not dup then
+        out[#out + 1] = { x = math.floor(m.x * 100 + 0.5) / 100,
+                          y = math.floor(m.y * 100 + 0.5) / 100,
+                          type = m.type, label = label }
+        if #out >= 50 then break end
+      end
+    end
+  end
+  return out
+end
+-- Nav-arrow text for the closest step marker: sub-line within
+-- 220 yd, headline action within 55 yd. px,py are 0..1 map pos.
+FF.MarkerNavText = function(dest, px, py)
+  local mw, mh = MapSizeYards(dest.mapID)
+  local best, bestD = nil, nil
+  for _, m in ipairs(dest.markers or {}) do
+    local dx, dy = (m.x / 100 - px) * mw, (m.y / 100 - py) * mh
+    local d = math.sqrt(dx * dx + dy * dy)
+    if not bestD or d < bestD then best, bestD = m, d end
+  end
+  if not best or bestD > 220 then return nil, nil end
+  local instr = FF.MarkerInstruction(best)
+  if bestD <= 55 then
+    return instr .. " (here)", instr
+  end
+  return string.format("Marker %d yd: %s",
+    math.floor(bestD + 0.5), instr), nil
+end
+
+-- Share-string codec: delta-encoded coords -> base64 + checksum.
+FF.B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+FF.B64Enc = function(data)
+  local out = {}
+  for i = 1, #data, 3 do
+    local a = data:byte(i)
+    local b = data:byte(i + 1)
+    local c = data:byte(i + 2)
+    local n = a * 65536 + (b or 0) * 256 + (c or 0)
+    out[#out + 1] = FF.B64:sub(math.floor(n / 262144) % 64 + 1,
+                               math.floor(n / 262144) % 64 + 1)
+    out[#out + 1] = FF.B64:sub(math.floor(n / 4096) % 64 + 1,
+                               math.floor(n / 4096) % 64 + 1)
+    out[#out + 1] = b and FF.B64:sub(math.floor(n / 64) % 64 + 1,
+                                     math.floor(n / 64) % 64 + 1) or "="
+    out[#out + 1] = c and FF.B64:sub(n % 64 + 1, n % 64 + 1) or "="
+  end
+  return table.concat(out)
+end
+FF.B64Dec = function(text)
+  text = tostring(text or ""):gsub("[^%w%+%/%=]", "")
+  if #text % 4 ~= 0 then return nil end
+  local rev = {}
+  for i = 1, 64 do rev[FF.B64:sub(i, i)] = i - 1 end
+  local out = {}
+  for i = 1, #text, 4 do
+    local c1, c2, c3, c4 = text:sub(i, i), text:sub(i + 1, i + 1),
+                           text:sub(i + 2, i + 2), text:sub(i + 3, i + 3)
+    local v1, v2 = rev[c1], rev[c2]
+    local v3 = c3 == "=" and 0 or rev[c3]
+    local v4 = c4 == "=" and 0 or rev[c4]
+    if v1 == nil or v2 == nil or v3 == nil or v4 == nil then
+      return nil
+    end
+    local n = v1 * 262144 + v2 * 4096 + v3 * 64 + v4
+    out[#out + 1] = string.char(math.floor(n / 65536) % 256)
+    if c3 ~= "=" then
+      out[#out + 1] = string.char(math.floor(n / 256) % 256)
+    end
+    if c4 ~= "=" then out[#out + 1] = string.char(n % 256) end
+  end
+  return table.concat(out)
+end
+FF.RouteChecksum = function(data)
+  local sum = 0
+  for i = 1, #data do sum = (sum + data:byte(i) * (i % 251 + 1)) % 10007 end
+  return sum
+end
+FF.RouteEsc = function(s)
+  return tostring(s or ""):gsub("%%", "%%25"):gsub("\n", "%%0A")
+                           :gsub("\r", "%%0D")
+end
+FF.RouteUnesc = function(s)
+  return tostring(s or ""):gsub("%%0D", "\r"):gsub("%%0A", "\n")
+                           :gsub("%%25", "%%")
+end
+FF.EncodeCustomRoute = function(route)
+  local pts, px, py = {}, 0, 0
+  for i, p in ipairs(route.waypoints or {}) do
+    local x = math.floor((p[1] or 0) * 100 + 0.5)
+    local y = math.floor((p[2] or 0) * 100 + 0.5)
+    if i == 1 then pts[#pts + 1] = x .. "," .. y
+    else pts[#pts + 1] = (x - px) .. "," .. (y - py) end
+    px, py = x, y
+  end
+  -- v1.2.8 markers field: type,x100,y100,label entries joined by
+  -- ";", label escaped for the separators too.
+  local mks = {}
+  for _, m in ipairs(FF.NormalizeMarkers(route.markers, route.mapID)) do
+    mks[#mks + 1] = m.type .. "," ..
+      math.floor(m.x * 100 + 0.5) .. "," ..
+      math.floor(m.y * 100 + 0.5) .. "," ..
+      FF.RouteEsc(m.label):gsub(";", "%%3B"):gsub(",", "%%2C")
+  end
+  local payload = table.concat({
+    "FFR2", FF.RouteEsc(route.name), FF.RouteEsc(route.zone),
+    tostring(route.mapID or ""), route.kind or "free",
+    FF.RouteEsc(route.author), FF.RouteEsc(route.notes),
+    table.concat(pts, ";"), table.concat(mks, ";"),
+    tostring(route.laps or "") }, "\n")
+  return "FFROUTE2:" .. FF.B64Enc(payload) .. "."
+         .. FF.RouteChecksum(payload)
+end
+-- v1.2.13 Discord sharing: import accepts a whole pasted
+-- Discord message and extracts the FFROUTE string, ignoring the
+-- route title, instructions, surrounding chat and code fences.
+-- The payload/checksum format is unchanged (FFROUTE2, FFROUTE1
+-- still imports), so old and new strings are interchangeable.
+FF.ExtractRouteString = function(text)
+  text = tostring(text or "")
+  local startAt, _, ver = text:find("FFROUTE([12]):")
+  if not startAt then return nil end
+  local rest = text:sub(startAt + 9)  -- after "FFROUTE2:"
+  -- Base64 body may be line-wrapped by Discord/a manual paste;
+  -- stop at the checksum dot, then take only its digits so a
+  -- closing code fence or following chat is left behind.
+  local body, check = rest:match("^([%w%+%/%=%s]+)%.(%d+)")
+  if not body then return nil end
+  body = body:gsub("%s+", "")
+  if body == "" then return nil end
+  return "FFROUTE" .. ver .. ":" .. body .. "." .. check
+end
+FF.DiscordRouteText = function(route, shareString)
+  local function clean(v)
+    return tostring(v or ""):gsub("[%c`%*%_%~|]", " ")
+      :gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+  end
+  local kind = FF.CUSTOM_KINDS[route.kind] or clean(route.kind)
+  local meta = { clean(route.zone), kind }
+  if route.author and route.author ~= "" then
+    meta[#meta + 1] = "by " .. clean(route.author)
+  end
+  local nPts = #(route.waypoints or {})
+  meta[#meta + 1] = nPts .. (nPts == 1 and " waypoint" or " waypoints")
+  local nMarks = #(route.markers or {})
+  if nMarks > 0 then
+    meta[#meta + 1] = nMarks .. (nMarks == 1 and " marker" or " markers")
+  end
+  if route.laps and route.laps > 1 then
+    meta[#meta + 1] = route.laps .. " laps optimized"
+  end
+  return "**ForeverFarm route: " .. clean(route.name) .. "**\n"
+    .. table.concat(meta, " \194\183 ") .. "\n"
+    .. "Import in ForeverFarm: Farms > Import route "
+    .. "(or /ffarm import), then paste this whole message.\n"
+    .. "```text\n" .. shareString .. "\n```"
+end
+FF.DecodeCustomRoute = function(text)
+  text = FF.ExtractRouteString(text) or ""
+  local ver, body, check =
+    text:match("^FFROUTE([12]):([%w%+%/%=]+)%.(%d+)$")
+  if not body then
+    return nil, "no ForeverFarm route code found (expected FFROUTE2:... in the pasted text)"
+  end
+  local payload = FF.B64Dec(body)
+  if not payload then return nil, "route string is corrupted (base64)" end
+  if FF.RouteChecksum(payload) ~= tonumber(check) then
+    return nil, "route string checksum mismatch - copy the whole string"
+  end
+  local fields = {}
+  for line in (payload .. "\n"):gmatch("(.-)\n") do
+    fields[#fields + 1] = line
+  end
+  if fields[1] ~= "FFR" .. ver or #fields < 8 then
+    return nil, "route string format not recognized"
+  end
+  local route = {
+    name = FF.RouteUnesc(fields[2]):sub(1, 80),
+    zone = FF.RouteUnesc(fields[3]):sub(1, 60),
+    mapID = tonumber(fields[4]),
+    kind = fields[5],
+    author = FF.RouteUnesc(fields[6]):sub(1, 40),
+    notes = FF.RouteUnesc(fields[7]):sub(1, 300),
+    waypoints = {},
+  }
+  if route.name == "" or route.zone == "" then
+    return nil, "route string is missing a name or zone"
+  end
+  if not FF.CUSTOM_KINDS[route.kind] then
+    return nil, "route string has an unknown kind: " .. tostring(route.kind)
+  end
+  if route.mapID and (route.mapID < 1 or route.mapID > 10000) then
+    route.mapID = nil
+  end
+  local px, py = 0, 0
+  for pair in tostring(fields[8] or ""):gmatch("[^;]+") do
+    local dx, dy = pair:match("^(%-?%d+),(%-?%d+)$")
+    if not dx then return nil, "route string has bad coordinates" end
+    px, py = px + tonumber(dx), py + tonumber(dy)
+    local x, y = px / 100, py / 100
+    if x < 0 or x > 100 or y < 0 or y > 100 then
+      return nil, "route string has out-of-zone coordinates"
+    end
+    route.waypoints[#route.waypoints + 1] = { x, y }
+    if #route.waypoints > 500 then
+      return nil, "route string has too many waypoints (max 500)"
+    end
+  end
+  if #route.waypoints < 2 then
+    return nil, "route needs at least 2 waypoints"
+  end
+  -- v1.2.8 markers (field 9) + recorded laps (field 10); absent
+  -- on FFROUTE1 strings, which import exactly as before.
+  route.markers = {}
+  if ver == "2" and fields[9] and fields[9] ~= "" then
+    local raw = {}
+    for entry in fields[9]:gmatch("[^;]+") do
+      local mtype, mx, my, mlabel =
+        entry:match("^(%a+),(%-?%d+),(%-?%d+),(.*)$")
+      if not mtype or not FF.MARKER_TYPES[mtype] then
+        return nil, "route string has a bad marker"
+      end
+      local x, y = tonumber(mx) / 100, tonumber(my) / 100
+      if x < 0 or x > 100 or y < 0 or y > 100 then
+        return nil, "route string has an out-of-zone marker"
+      end
+      raw[#raw + 1] = { type = mtype, x = x, y = y,
+        label = FF.RouteUnesc(mlabel:gsub("%%2C", ",")
+                                     :gsub("%%3B", ";")) }
+      if #raw > 50 then
+        return nil, "route string has too many markers (max 50)"
+      end
+    end
+    route.markers = FF.NormalizeMarkers(raw, route.mapID)
+  end
+  local laps = ver == "2" and tonumber(fields[10]) or nil
+  if laps and laps >= 1 and laps <= 99 then
+    route.laps = math.floor(laps)
+  end
+  return route
+end
+
+
+----------------------------------------------------------------------
+-- v1.2.17 data persistence: everything the user creates lives in
+-- account SavedVariables (ForeverFarmDB, stored by the client in
+-- WTF/Account/<account>/SavedVariables/ForeverFarm.lua) - NOT in
+-- the Interface/AddOns/ForeverFarm folder. Replacing the addon
+-- folder for an update therefore cannot touch custom routes,
+-- favorites, settings, refined routes or sessions; the zip ships
+-- no SavedVariables file to overwrite. On top of that: a versioned
+-- schema with a pre-migration backup copy (db.backup), and a
+-- Settings > Data export/import string (FFDATA1) so the whole set
+-- can be backed up to a text file / moved to another account.
+-- Import is parsed by a strict decoder (no loadstring), validated
+-- and checksummed, and always backs up current data first.
+----------------------------------------------------------------------
+FF.DB_SCHEMA = 1
+FF.DeepCopy = function(v, seen)
+  if type(v) ~= "table" then return v end
+  seen = seen or {}
+  if seen[v] then return seen[v] end
+  local out = {}
+  seen[v] = out
+  for k, val in pairs(v) do
+    out[FF.DeepCopy(k, seen)] = FF.DeepCopy(val, seen)
+  end
+  return out
+end
+-- Snapshot of the whole db (minus the backup itself and the
+-- macroOpts alias) kept in db.backup before any migration,
+-- import, restore or reset, so nothing is ever one click from gone.
+FF.MakeBackup = function(reason)
+  if not db then return nil end
+  local copy = {}
+  for k, v in pairs(db) do
+    if k ~= "backup" and k ~= "macroOpts" then
+      copy[k] = FF.DeepCopy(v)
+    end
+  end
+  db.backup = { reason = reason or "manual",
+                schemaVersion = db.schemaVersion or 0,
+                savedAt = (time and time()) or 0,
+                data = copy }
+  return db.backup
+end
+FF.SettingDefaults = { marker = true, pet = true, mark = false,
+  combatLog = false, pins = true, routeNodes = false,
+  hudSessionOnly = true, skinning = true,
+  stackNodes = true, pinSize = "small",
+  showOtherClasses = false, navArrow = true,
+  sessionMinutes = 60, priceSource = "auto",
+  useTomTom = false, navLock = false,
+  navScale = 1, navArrowSize = "medium",
+  navArrowColor = "green", navFacingTint = true,
+  questMyLevel = false,
+  questHideDone = true, profFreqMin = 0, profFilter = "All",
+  profSource = "all",
+  repSort = "closest", repQuestSort = "rep", repGold = true,
+  panelTab = "farms", farmKind = "all",
+  minimapButton = true, minimapAngle = 215,
+  panelWidth = 560, panelHeight = 560, hudScale = 1,
+  hudWidth = 320, hudHeight = 260,
+  hudFont = "friz", hudFontSize = 12,
+  hudTextColor = "parchment",
+  dungeonView = "quests", dungeonPartySize = 1,
+  hudMinimized = false, hudHidden = false,
+  minimapRoute = true, routeColor = "white",
+  routeColorChosen = false,
+  routeThickness = 3.2, routeOpacity = 0.95,
+  routeLearning = true,
+  includeTravelGph = false,
+  recordSmooth = true, recordSpacingYd = 40 }
+FF.FillSettingDefaults = function()
+  db.settings = type(db.settings) == "table" and db.settings or {}
+  for k, v in pairs(FF.SettingDefaults) do
+    if db.settings[k] == nil then db.settings[k] = v end
+  end
+  if db.settings.priceSource == "web"
+     or db.settings.priceSource == "baked" then
+    db.settings.priceSource = "auto"
+  end
+  -- v1.2.19: white is the new route-color default. Older builds
+  -- saved the then-default "zygor" even when the user never opened
+  -- Settings, so an unmarked zygor value is treated as untouched
+  -- and migrated to white. Picking any preset now records
+  -- routeColorChosen, and non-default legacy values could only
+  -- have come from an explicit pick, so both are preserved.
+  if db.settings.routeColorChosen ~= true then
+    if db.settings.routeColor == nil
+       or db.settings.routeColor == "zygor" then
+      db.settings.routeColor = "white"
+    elseif db.settings.routeColor ~= "white" then
+      db.settings.routeColorChosen = true
+    end
+  end
+  -- v1.2.20: sanitize route line appearance (custom RGB from the
+  -- color wheel, thickness, opacity) so imported/restored or
+  -- hand-edited settings can never break route drawing.
+  db.settings.routeThickness = FF.ClampRouteValue(
+    db.settings.routeThickness, 1, 8, 3.2)
+  db.settings.routeOpacity = FF.ClampRouteValue(
+    db.settings.routeOpacity, 0.1, 1, 0.95)
+  local rcc = db.settings.routeCustomColor
+  if type(rcc) == "table" then
+    local r = FF.ClampRouteValue(rcc.r or rcc[1], 0, 1, nil)
+    local g = FF.ClampRouteValue(rcc.g or rcc[2], 0, 1, nil)
+    local b = FF.ClampRouteValue(rcc.b or rcc[3], 0, 1, nil)
+    if r and g and b then
+      db.settings.routeCustomColor = { r = r, g = g, b = b }
+    else
+      db.settings.routeCustomColor = nil
+    end
+  elseif rcc ~= nil then
+    db.settings.routeCustomColor = nil
+  end
+  if db.settings.routeColor == "custom"
+     and not db.settings.routeCustomColor then
+    db.settings.routeColor = "white"
+  elseif db.settings.routeColor ~= "custom"
+     and not FF.ROUTE_COLORS[db.settings.routeColor] then
+    db.settings.routeColor = "white"
+  end
+  db.macroOpts = db.settings  -- v0.1 compat alias
+end
+-- Schema migrations, run once at ADDON_LOADED. Existing data is
+-- backed up first and never wiped: unknown/extra fields are kept,
+-- wrong-typed fields are preserved under db._corrupt, and a db
+-- from a NEWER schema (addon downgrade) is left untouched.
+FF.MigrateDB = function()
+  local fields = { "sessions", "mobNames", "settings", "favorites",
+                   "customRoutes", "refinedRoutes",
+                   "routeAutoRefine" }
+  for _, f in ipairs(fields) do
+    if db[f] ~= nil and type(db[f]) ~= "table" then
+      db._corrupt = db._corrupt or {}
+      db._corrupt[f] = db[f]
+      db[f] = {}
+    end
+  end
+  local from = tonumber(db.schemaVersion) or 0
+  if from == FF.DB_SCHEMA then return end
+  if from > FF.DB_SCHEMA then
+    FF.MakeBackup("newer-schema")
+    Print("Saved data is from a newer ForeverFarm (schema "
+          .. from .. "); leaving it untouched, backup kept in "
+          .. "Settings > Data.")
+    return
+  end
+  local hadData = next(db) ~= nil
+  if hadData then FF.MakeBackup("pre-migration") end
+  -- 0 -> 1: stamp only. customRoutes/favorites/settings/
+  -- refinedRoutes/sessions already live in SavedVariables and
+  -- carry over exactly as saved.
+  db.schemaVersion = FF.DB_SCHEMA
+  if hadData then
+    Print("Data kept across update: "
+          .. #((db.customRoutes) or {}) .. " custom route(s), "
+          .. "favorites/settings/refined routes preserved "
+          .. "(pre-migration backup in Settings > Data).")
+  end
+end
+-- Strict table serializer for the FFDATA1 export string.
+-- Grammar: Z=nil B0/B1=bool N<num>; S<len>:<bytes> T<count>: k v...
+FF.DataSerialize = function(v, out, depth)
+  out = out or {}
+  depth = depth or 0
+  local t = type(v)
+  if t == "nil" then out[#out + 1] = "Z"
+  elseif t == "boolean" then out[#out + 1] = v and "B1" or "B0"
+  elseif t == "number" then
+    out[#out + 1] = "N" .. string.format("%.14g", v) .. ";"
+  elseif t == "string" then
+    out[#out + 1] = "S" .. #v .. ":" .. v
+  elseif t == "table" and depth < 12 then
+    local keys = {}
+    for k in pairs(v) do
+      if type(k) == "string" or type(k) == "number" then
+        keys[#keys + 1] = k
+      end
+    end
+    table.sort(keys, function(a, b)
+      if type(a) ~= type(b) then return type(a) < type(b) end
+      return a < b
+    end)
+    out[#out + 1] = "T" .. #keys .. ":"
+    for _, k in ipairs(keys) do
+      FF.DataSerialize(k, out, depth + 1)
+      FF.DataSerialize(v[k], out, depth + 1)
+    end
+  else
+    out[#out + 1] = "Z"  -- functions/userdata never persist
+  end
+  return table.concat(out)
+end
+FF.DataDeserialize = function(text)
+  local pos, budget = 1, 400000
+  local function parse(depth)
+    if depth > 12 or pos > #text then error("bad data") end
+    budget = budget - 1
+    if budget < 0 then error("too much data") end
+    local tag = text:sub(pos, pos); pos = pos + 1
+    if tag == "Z" then return nil
+    elseif tag == "B" then
+      local b = text:sub(pos, pos); pos = pos + 1
+      if b == "1" then return true
+      elseif b == "0" then return false end
+      error("bad bool")
+    elseif tag == "N" then
+      local stop = text:find(";", pos, true)
+      if not stop or stop - pos > 32 then error("bad number") end
+      local n = tonumber(text:sub(pos, stop - 1))
+      if n == nil then error("bad number") end
+      pos = stop + 1
+      return n
+    elseif tag == "S" then
+      local colon = text:find(":", pos, true)
+      if not colon or colon - pos > 10 then error("bad string") end
+      local len = tonumber(text:sub(pos, colon - 1))
+      if not len or len < 0 or len > 100000 then
+        error("bad string length")
+      end
+      local s = text:sub(colon + 1, colon + len)
+      if #s ~= len then error("short string") end
+      pos = colon + len + 1
+      return s
+    elseif tag == "T" then
+      local colon = text:find(":", pos, true)
+      if not colon or colon - pos > 10 then error("bad table") end
+      local count = tonumber(text:sub(pos, colon - 1))
+      if not count or count < 0 or count > 100000 then
+        error("bad table size")
+      end
+      pos = colon + 1
+      local out = {}
+      for _ = 1, count do
+        local k = parse(depth + 1)
+        local v = parse(depth + 1)
+        if k ~= nil then out[k] = v end
+      end
+      return out
+    end
+    error("bad tag")
+  end
+  local ok, result = pcall(parse, 0)
+  if not ok or pos ~= #text + 1 then return nil end
+  return result
+end
+FF.DataCounts = function(data)
+  local fav = 0
+  for _ in pairs((data and data.favorites) or {}) do fav = fav + 1 end
+  local refined = 0
+  for _ in pairs((data and data.refinedRoutes) or {}) do
+    refined = refined + 1
+  end
+  return #((data and data.customRoutes) or {}), fav, refined
+end
+FF.ExportAllData = function()
+  local payload = FF.DataSerialize({
+    format = "FFDATA", version = 1,
+    schemaVersion = db.schemaVersion or FF.DB_SCHEMA,
+    exportedAt = (time and time()) or 0,
+    customRoutes = db.customRoutes or {},
+    favorites = db.favorites or {},
+    settings = db.settings or {},
+    refinedRoutes = db.refinedRoutes or {},
+    routeAutoRefine = db.routeAutoRefine or {},
+  })
+  return "FFDATA1:" .. FF.B64Enc(payload) .. "."
+         .. FF.RouteChecksum(payload)
+end
+FF.DecodeAllData = function(text)
+  text = tostring(text or "")
+  local startAt = text:find("FFDATA1:", 1, true)
+  if not startAt then
+    return nil, "no FFDATA1: code found in the pasted text"
+  end
+  local body, check = text:sub(startAt + 8)
+    :match("^([%w%+%/%=%s]+)%.(%d+)")
+  if not body then return nil, "data string is incomplete" end
+  body = body:gsub("%s+", "")
+  if #body > 3000000 then return nil, "data string too large" end
+  local payload = FF.B64Dec(body)
+  if not payload then return nil, "data string is corrupted (base64)" end
+  if FF.RouteChecksum(payload) ~= tonumber(check) then
+    return nil, "data string checksum mismatch - copy the whole string"
+  end
+  local data = FF.DataDeserialize(payload)
+  if type(data) ~= "table" or data.format ~= "FFDATA" then
+    return nil, "data string format not recognized"
+  end
+  for _, f in ipairs({ "customRoutes", "favorites", "settings",
+                       "refinedRoutes", "routeAutoRefine" }) do
+    if data[f] ~= nil and type(data[f]) ~= "table" then
+      return nil, "data string has a bad " .. f .. " field"
+    end
+    data[f] = data[f] or {}
+  end
+  if #data.customRoutes > 500 then
+    return nil, "data string has too many custom routes"
+  end
+  for _, r in ipairs(data.customRoutes) do
+    if type(r) ~= "table" or type(r.name) ~= "string"
+       or type(r.zone) ~= "string"
+       or type(r.waypoints) ~= "table"
+       or #r.waypoints < 2 or #r.waypoints > 500
+       or not FF.CUSTOM_KINDS[r.kind or "free"] then
+      return nil, "data string has a bad custom route"
+    end
+  end
+  return data
+end
+-- Replace the exported fields with imported/restored ones.
+-- Always backs up current data first; sessions/character and
+-- other SavedVariables fields are not touched by an import.
+FF.ApplyDataImport = function(data, why)
+  FF.MakeBackup(why or "pre-import")
+  db.customRoutes = FF.DeepCopy(data.customRoutes or {})
+  db.favorites = FF.DeepCopy(data.favorites or {})
+  db.settings = FF.DeepCopy(data.settings or {})
+  db.refinedRoutes = FF.DeepCopy(data.refinedRoutes or {})
+  db.routeAutoRefine = FF.DeepCopy(data.routeAutoRefine or {})
+  FF.FillSettingDefaults()
+  FF.RebuildCustomFarms()
+  if FF.ApplyHudStyle then pcall(FF.ApplyHudStyle) end
+  if FF.ApplyNavArrowStyle then pcall(FF.ApplyNavArrowStyle) end
+  if FF.ApplyRouteStyle then pcall(FF.ApplyRouteStyle) end
+  if FF.SyncAllActiveRoutes then FF.SyncAllActiveRoutes() end
+  RefreshPanel(); UpdateHUD()
+  local routes, fav, refined = FF.DataCounts(db)
+  Print("Data restored: " .. routes .. " custom route(s), "
+        .. fav .. " favorite(s), " .. refined
+        .. " refined route(s), settings applied. Previous data "
+        .. "kept as backup (Settings > Data > Restore backup).")
+end
+FF.RestoreBackup = function()
+  local backup = db and db.backup
+  if not backup or type(backup.data) ~= "table" then
+    Print("No backup saved yet.")
+    return
+  end
+  local keep = backup
+  local data = FF.DeepCopy(backup.data)
+  for k in pairs(db) do db[k] = nil end
+  for k, v in pairs(data) do db[k] = v end
+  db.backup = keep
+  db.sessions = db.sessions or {}
+  db.mobNames = db.mobNames or {}
+  db.favorites = db.favorites or {}
+  db.customRoutes = db.customRoutes or {}
+  db.refinedRoutes = db.refinedRoutes or {}
+  db.routeAutoRefine = db.routeAutoRefine or {}
+  FF.FillSettingDefaults()
+  FF.RebuildCustomFarms()
+  if FF.ApplyHudStyle then pcall(FF.ApplyHudStyle) end
+  if FF.ApplyNavArrowStyle then pcall(FF.ApplyNavArrowStyle) end
+  if FF.ApplyRouteStyle then pcall(FF.ApplyRouteStyle) end
+  if FF.SyncAllActiveRoutes then FF.SyncAllActiveRoutes() end
+  RefreshPanel(); UpdateHUD()
+  local routes, fav, refined = FF.DataCounts(db)
+  Print("Backup restored (" .. tostring(keep.reason) .. "): "
+        .. routes .. " custom route(s), " .. fav
+        .. " favorite(s), " .. refined .. " refined route(s).")
+end
+FF.ResetData = function(kind)
+  FF.MakeBackup("pre-reset-" .. tostring(kind))
+  if kind == "settings" or kind == "all" then
+    db.settings = {}
+    FF.FillSettingDefaults()
+  end
+  if kind == "favorites" or kind == "all" then
+    db.favorites = {}
+    db.refinedRoutes = {}
+    db.routeAutoRefine = {}
+  end
+  if kind == "custom" or kind == "all" then
+    db.customRoutes = {}
+    FF.RebuildCustomFarms()
+  end
+  if kind == "all" then
+    db.sessions = {}
+    db.mobNames = {}
+    db.currentMob = nil
+  end
+  if FF.ApplyHudStyle then pcall(FF.ApplyHudStyle) end
+  if FF.SyncAllActiveRoutes then FF.SyncAllActiveRoutes() end
+  RefreshPanel(); UpdateHUD()
+  Print("Reset done (" .. tostring(kind)
+        .. "). Previous data kept as backup - Settings > Data "
+        .. "> Restore backup undoes it.")
+end
+
+-- Light Douglas-Peucker smoothing in yard space (recorded paths
+-- wiggle with every strafe). Endpoints always kept.
+FF.SmoothPoints = function(points, mapID, epsYd)
+  if not points or #points < 3 then return points end
+  local mw, mh = MapSizeYards(mapID)
+  local pts = {}
+  for _, p in ipairs(points) do
+    local last = pts[#pts]
+    if not last then pts[#pts + 1] = p
+    else
+      local dx, dy = (p[1] - last[1]) * mw / 100,
+                     (p[2] - last[2]) * mh / 100
+      if dx * dx + dy * dy >= 100 then pts[#pts + 1] = p end
+    end
+  end
+  if #pts < 3 then return pts end
+  local keep = { [1] = true, [#pts] = true }
+  local stack = { { 1, #pts } }
+  local eps = epsYd or 15
+  while #stack > 0 do
+    local seg = table.remove(stack)
+    local a, b = pts[seg[1]], pts[seg[2]]
+    local ax, ay = a[1] * mw / 100, a[2] * mh / 100
+    local bx, by = b[1] * mw / 100, b[2] * mh / 100
+    local len = math.sqrt((bx - ax) ^ 2 + (by - ay) ^ 2)
+    local best, bestD = nil, eps
+    for i = seg[1] + 1, seg[2] - 1 do
+      local px, py = pts[i][1] * mw / 100, pts[i][2] * mh / 100
+      local d
+      if len < 0.01 then
+        d = math.sqrt((px - ax) ^ 2 + (py - ay) ^ 2)
+      else
+        d = math.abs((by - ay) * px - (bx - ax) * py
+                     + bx * ay - by * ax) / len
+      end
+      if d > bestD then best, bestD = i, d end
+    end
+    if best then
+      keep[best] = true
+      stack[#stack + 1] = { seg[1], best }
+      stack[#stack + 1] = { best, seg[2] }
+    end
+  end
+  local out = {}
+  for i, p in ipairs(pts) do
+    if keep[i] then out[#out + 1] = p end
+  end
+  return out
+end
+
+-- v1.2.8 multi-lap optimization. Riding the loop more than once
+-- while recording gives consensus data: the shortest lap is the
+-- spine (node detours only ever add length), every other lap's
+-- points vote on where the centerline sits, and points far from
+-- the spine (offshoots to grab a node) are pruned instead of
+-- becoming part of the route. A detour ridden on EVERY lap is
+-- consensus and stays. Single lap returns unchanged.
+FF.PathLengthYd = function(points, mapID, closed)
+  local mw, mh = MapSizeYards(mapID)
+  local total, n = 0, #(points or {})
+  local last = closed and n or n - 1
+  for i = 1, last do
+    local a, b = points[i], points[i % n + 1]
+    local dx, dy = (b[1] - a[1]) * mw / 100, (b[2] - a[2]) * mh / 100
+    total = total + math.sqrt(dx * dx + dy * dy)
+  end
+  return total
+end
+FF.DistToPathYd = function(x, y, path, mapID)
+  local mw, mh = MapSizeYards(mapID)
+  local px, py = x * mw / 100, y * mh / 100
+  local best = math.huge
+  for i = 1, #path do
+    local a, b = path[i], path[i % #path + 1]
+    local ax, ay = a[1] * mw / 100, a[2] * mh / 100
+    local bx, by = b[1] * mw / 100, b[2] * mh / 100
+    local dx, dy = bx - ax, by - ay
+    local len2 = dx * dx + dy * dy
+    local t = 0
+    if len2 > 0 then
+      t = ((px - ax) * dx + (py - ay) * dy) / len2
+      if t < 0 then t = 0 elseif t > 1 then t = 1 end
+    end
+    local ex, ey = px - (ax + t * dx), py - (ay + t * dy)
+    local d = ex * ex + ey * ey
+    if d < best then best = d end
+  end
+  return math.sqrt(best)
+end
+-- Resample a closed lap to n points evenly spaced by arc length,
+-- starting at its first point.
+FF.ResampleClosed = function(points, mapID, n)
+  local mw, mh = MapSizeYards(mapID)
+  local total = FF.PathLengthYd(points, mapID, true)
+  if total <= 0 or #points < 2 then return points end
+  local step, out, acc, seg = total / n, {}, 0, 1
+  local a = points[1]
+  local b = points[2 % #points + 1]
+  local segLen = 0
+  local function segDist(u, v)
+    local dx, dy = (v[1] - u[1]) * mw / 100, (v[2] - u[2]) * mh / 100
+    return math.sqrt(dx * dx + dy * dy)
+  end
+  segLen = segDist(a, b)
+  for i = 0, n - 1 do
+    local target = i * step
+    while acc + segLen < target and seg <= #points do
+      acc = acc + segLen
+      seg = seg + 1
+      a = points[(seg - 1) % #points + 1]
+      b = points[seg % #points + 1]
+      segLen = segDist(a, b)
+    end
+    local t = segLen > 0 and (target - acc) / segLen or 0
+    if t < 0 then t = 0 elseif t > 1 then t = 1 end
+    out[#out + 1] = { a[1] + (b[1] - a[1]) * t,
+                      a[2] + (b[2] - a[2]) * t }
+  end
+  return out
+end
+-- laps: array of point arrays. Returns optimized points + stats
+-- { laps, recorded, pruned, kept } (kept = recorded - pruned).
+FF.OptimizeLaps = function(laps, mapID)
+  local clean = {}
+  for _, lap in ipairs(laps or {}) do
+    if type(lap) == "table" and #lap >= 3 then
+      clean[#clean + 1] = lap
+    end
+  end
+  local recorded = 0
+  for _, lap in ipairs(clean) do recorded = recorded + #lap end
+  if #clean < 2 then
+    return (clean[1] or (laps and laps[1]) or {}),
+      { laps = #clean, recorded = recorded, pruned = 0,
+        kept = recorded }
+  end
+  local mw, mh = MapSizeYards(mapID)
+  -- Spine = shortest lap; detours add length, never remove it.
+  local spine, spineLen = clean[1], math.huge
+  for _, lap in ipairs(clean) do
+    local len = FF.PathLengthYd(lap, mapID, true)
+    if len < spineLen then spine, spineLen = lap, len end
+  end
+  local n = math.floor(spineLen / 40 + 0.5)
+  if n < 16 then n = 16 elseif n > 250 then n = 250 end
+  local samples = FF.ResampleClosed(spine, mapID, n)
+  local consensusYd = 90  -- tracking range: inside = same road
+  local out = {}
+  for _, sp in ipairs(samples) do
+    -- Each lap votes with its nearest point, if it rode this
+    -- stretch at all (within consensus range of the spine).
+    local votes = { sp }
+    for _, lap in ipairs(clean) do
+      if lap ~= spine then
+        local bestP, bestD = nil, nil
+        for _, pt in ipairs(lap) do
+          local dx, dy = (pt[1] - sp[1]) * mw / 100,
+                         (pt[2] - sp[2]) * mh / 100
+          local d = dx * dx + dy * dy
+          if not bestD or d < bestD then bestP, bestD = pt, d end
+        end
+        if bestP and bestD <= consensusYd * consensusYd then
+          votes[#votes + 1] = bestP
+        end
+      end
+    end
+    local xs, ys = {}, {}
+    for _, v in ipairs(votes) do
+      xs[#xs + 1] = v[1]; ys[#ys + 1] = v[2]
+    end
+    table.sort(xs); table.sort(ys)
+    local mid = math.floor((#xs + 1) / 2)
+    out[#out + 1] = { xs[mid], ys[mid] }
+  end
+  -- One light circular smoothing pass over the centerline.
+  local smooth = {}
+  for i = 1, #out do
+    local prev = out[(i - 2) % #out + 1]
+    local cur = out[i]
+    local nxt = out[i % #out + 1]
+    smooth[i] = { math.floor((prev[1] + cur[1] * 2 + nxt[1]) / 4
+                    * 100 + 0.5) / 100,
+                  math.floor((prev[2] + cur[2] * 2 + nxt[2]) / 4
+                    * 100 + 0.5) / 100 }
+  end
+  local pruned = 0
+  for _, lap in ipairs(clean) do
+    for _, pt in ipairs(lap) do
+      if FF.DistToPathYd(pt[1], pt[2], smooth, mapID) > consensusYd then
+        pruned = pruned + 1
+      end
+    end
+  end
+  return smooth, { laps = #clean, recorded = recorded,
+                   pruned = pruned, kept = recorded - pruned }
+end
+
+----------------------------------------------------------------------
+-- v1.2.10 route learning: while running any pre-made route
+-- session (built-in, sub-area or custom), track the path actually
+-- ridden. On lap complete / Stop, if the ridden path consistently
+-- deviates from the stored line, SUGGEST a refinement - never
+-- apply silently. Suggestion dialog previews old (faded) vs new
+-- (route color) on the world map; Accept persists a refined
+-- override in SavedVariables (db.refinedRoutes) that replaces the
+-- built-in line everywhere, Reject discards, and "accept all
+-- future for this route" opts that route into auto-accept.
+-- Merge is consensus like multi-lap recording: one-off detours to
+-- nodes (>90 yd off line, seen once) are pruned; a deviation
+-- ridden repeatedly (or a consistent terrain correction within
+-- tracking range) is adopted. Reset in the expanded row restores
+-- the original line. Settings > Route learning toggles tracking.
+----------------------------------------------------------------------
+FF.RouteKey = function(farm)
+  if not farm or not farm.name then return nil end
+  if farm.custom and farm.customId then
+    return "custom:" .. farm.customId
+  end
+  return "route:" .. farm.name
+end
+FF.RefinedEntry = function(farm)
+  local key = FF.RouteKey(farm)
+  if not key or not db or not db.refinedRoutes then return nil end
+  local e = db.refinedRoutes[key]
+  if type(e) == "table" and type(e.path) == "table"
+     and #e.path >= 3 then return e end
+  return nil
+end
+-- Apply persisted refined override to a farm table (idempotent;
+-- original line kept on the farm for Reset/preview).
+FF.ApplyRefinedRoute = function(farm)
+  if not farm or not farm.waypoints then return farm end
+  if not farm._origWaypoints then
+    farm._origWaypoints = farm.waypoints
+    farm._origPath = farm.path
+  end
+  local e = FF.RefinedEntry(farm)
+  if e then
+    farm.waypoints = e.waypoints or e.path
+    farm.path = e.path
+    farm.refinedRuns = e.runs or 0
+    farm.refinedManual = e.manual and true or nil
+  else
+    farm.waypoints = farm._origWaypoints
+    farm.path = farm._origPath
+    farm.refinedRuns = nil
+    farm.refinedManual = nil
+  end
+  return farm
+end
+FF.RefinedLabel = function(farm)
+  if farm.refinedRuns and farm.refinedRuns > 0 then
+    return "learned from " .. farm.refinedRuns .. " accepted run(s)"
+      .. (farm.refinedManual and " + manual edits" or "")
+  end
+  return "manually edited waypoints"
+end
+FF.ResetRefinedRoute = function(farm)
+  local key = FF.RouteKey(farm)
+  if not key or not db then return false end
+  if db.refinedRoutes then db.refinedRoutes[key] = nil end
+  if db.routeAutoRefine then db.routeAutoRefine[key] = nil end
+  FF.ApplyRefinedRoute(farm)
+  local canonical = farm
+  if farm.custom then
+    FF.RebuildCustomFarms()
+    for _, cf in ipairs(FF.CustomFarms()) do
+      if cf.customId == farm.customId then canonical = cf break end
+    end
+    FF.ApplyRefinedRoute(canonical)
+  end
+  Print("Route reset to original: " .. farm.name)
+  -- Minimap/nav captured the refined table; push the original
+  -- line back into them immediately (v1.2.21).
+  FF.SyncActiveRoute(canonical, nil, nil, { redrawMap = true })
+  RefreshPanel()
+  return true
+end
+
+-- Begin tracking for a route session (called from StartSession).
+FF.BeginRouteTracking = function(farm)
+  if not session or type(farm) ~= "table" then return end
+  if db and db.settings and db.settings.routeLearning == false then
+    return
+  end
+  if not farm.waypoints or #farm.waypoints < 3 then return end
+  FF.ApplyRefinedRoute(farm)
+  local baseline = farm.path or farm.waypoints
+  if not baseline or #baseline < 3 then return end
+  session.routeTrack = {
+    key = FF.RouteKey(farm), name = farm.name, zone = farm.zone,
+    mapID = farm.mapID or farm._mapID, customId = farm.customId,
+    baseline = baseline, points = {}, laps = {},
+    lapDist = 0, maxFromStart = 0, totalPoints = 0,
+    lapStartedAt = (GetTime and GetTime()) or 0,
+    offered = false, farmRef = farm,
+  }
+end
+
+-- Sample the ridden path (pinWatcher ticker, 2x/sec; a point
+-- drops every ~35 yd while farming in the route zone).
+FF.TrackRoutePoint = function()
+  local tr = session and session.routeTrack
+  if not tr or session.phase ~= "farming" or FF.corpseRun then return end
+  local zone, mapID, x, y = FF.PlayerZonePos()
+  if not x then return end
+  if not tr.mapID then tr.mapID = mapID end
+  if mapID ~= tr.mapID then return end
+  -- Far off the line = vendor trip / corpse run / detour to
+  -- another area: pause sampling instead of learning it.
+  if FF.DistToPathYd(x, y, tr.baseline, tr.mapID) > 300 then
+    tr._gap = true
+    return
+  end
+  local mw, mh = MapSizeYards(tr.mapID)
+  local last = tr.points[#tr.points]
+  local step = math.huge
+  if last then
+    local dx, dy = (x - last[1]) * mw / 100, (y - last[2]) * mh / 100
+    step = math.sqrt(dx * dx + dy * dy)
+    if step < 35 then return end
+    if step > 300 then tr._gap = true return end  -- teleport/flight
+  end
+  if tr.totalPoints >= 2000 then return end
+  -- Lap detection, same thresholds as custom-route recording.
+  local startPt = tr.points[1]
+  if startPt and not tr._gap then
+    local dx, dy = (x - startPt[1]) * mw / 100,
+                   (y - startPt[2]) * mh / 100
+    local fromStart = math.sqrt(dx * dx + dy * dy)
+    if fromStart > (tr.maxFromStart or 0) then
+      tr.maxFromStart = fromStart
+    end
+    local now = (GetTime and GetTime()) or 0
+    if #tr.points >= 8 and (tr.lapDist or 0) >= 700
+       and (tr.maxFromStart or 0) >= 250 and fromStart <= 70
+       and now - (tr.lapStartedAt or 0) >= 60 then
+      tr.laps[#tr.laps + 1] = tr.points
+      tr.points = { { math.floor(x * 100 + 0.5) / 100,
+                      math.floor(y * 100 + 0.5) / 100 } }
+      tr.lapDist, tr.maxFromStart, tr.lapStartedAt = 0, 0, now
+      tr.totalPoints = tr.totalPoints + 1
+      Print("Route lap " .. #tr.laps .. " complete (" .. tr.name
+            .. ") - path tracked for refinement.")
+      if not tr.offered then
+        tr.offered = true
+        FF.OfferRouteRefinement(tr, "lap")
+      end
+      return
+    end
+  end
+  tr._gap = false
+  if step ~= math.huge then tr.lapDist = (tr.lapDist or 0) + step end
+  tr.points[#tr.points + 1] =
+    { math.floor(x * 100 + 0.5) / 100, math.floor(y * 100 + 0.5) / 100 }
+  tr.totalPoints = tr.totalPoints + 1
+end
+
+-- Consensus merge: baseline samples move toward where laps were
+-- actually ridden. Returns newPath, stats or nil if the ridden
+-- path matches the stored line (nothing worth suggesting).
+FF.MergeRefinement = function(baseline, laps, mapID, priorRuns)
+  local clean = {}
+  for _, lap in ipairs(laps or {}) do
+    if type(lap) == "table" and #lap >= 8 then
+      clean[#clean + 1] = lap
+    end
+  end
+  if #clean == 0 or not baseline or #baseline < 3 then return nil end
+  local mw, mh = MapSizeYards(mapID)
+  local baseLen = FF.PathLengthYd(baseline, mapID, true)
+  local n = math.floor(baseLen / 40 + 0.5)
+  if n < 16 then n = 16 elseif n > 250 then n = 250 end
+  local samples = FF.ResampleClosed(baseline, mapID, n)
+  -- Adoption strength: repeated laps convince more; a route
+  -- already refined from many runs moves less per new run.
+  local factor = #clean >= 2 and 0.85 or 0.65
+  if (priorRuns or 0) >= 2 and #clean < 2 then factor = 0.5 end
+  local out, changed, stretches, inStretch = {}, 0, 0, false
+  local maxMove, detourPts = 0, 0
+  for si, sp in ipairs(samples) do
+    -- Baseline tangent (yard space): only the LATERAL part of a
+    -- vote moves the line; along-track offset is just where the
+    -- rider happened to sample, not a terrain correction.
+    local prevS = samples[(si - 2) % #samples + 1]
+    local nextS = samples[si % #samples + 1]
+    local txv = (nextS[1] - prevS[1]) * mw / 100
+    local tyv = (nextS[2] - prevS[2]) * mh / 100
+    local tlen = math.sqrt(txv * txv + tyv * tyv)
+    if tlen > 0 then txv, tyv = txv / tlen, tyv / tlen end
+    local votes, farVotes = {}, 0
+    for _, lap in ipairs(clean) do
+      -- Vote = nearest point ON the ridden polyline (segment
+      -- projection), so along-track point spacing never reads
+      -- as a lateral deviation.
+      local bestP, bestD = nil, nil
+      for i = 1, #lap do
+        local a, b = lap[i], lap[i % #lap + 1]
+        local ax, ay = a[1] * mw / 100, a[2] * mh / 100
+        local bx, by = b[1] * mw / 100, b[2] * mh / 100
+        local px, py = sp[1] * mw / 100, sp[2] * mh / 100
+        local dx, dy = bx - ax, by - ay
+        local len2 = dx * dx + dy * dy
+        local t = 0
+        if len2 > 0 then
+          t = ((px - ax) * dx + (py - ay) * dy) / len2
+          if t < 0 then t = 0 elseif t > 1 then t = 1 end
+        end
+        local ex, ey = px - (ax + t * dx), py - (ay + t * dy)
+        local d = ex * ex + ey * ey
+        if not bestD or d < bestD then
+          bestD = d
+          bestP = { (ax + t * dx) * 100 / mw,
+                    (ay + t * dy) * 100 / mh }
+        end
+      end
+      if bestP then
+        local d = math.sqrt(bestD)
+        if d <= 90 then
+          votes[#votes + 1] = bestP
+        elseif d <= 170 then
+          farVotes = farVotes + 1
+          votes[#votes + 1] = bestP  -- kept only if repeated
+        end
+      end
+    end
+    -- Far votes = node detours: pruned unless ridden on 2+ laps.
+    if farVotes > 0 and farVotes < 2 then
+      local kept = {}
+      for _, v in ipairs(votes) do
+        local dx, dy = (v[1] - sp[1]) * mw / 100,
+                       (v[2] - sp[2]) * mh / 100
+        if math.sqrt(dx * dx + dy * dy) <= 90 then
+          kept[#kept + 1] = v
+        else
+          detourPts = detourPts + 1
+        end
+      end
+      votes = kept
+    end
+    local nx, ny = sp[1], sp[2]
+    if #votes >= math.ceil(#clean / 2) then
+      local xs, ys = {}, {}
+      for _, v in ipairs(votes) do
+        xs[#xs + 1] = v[1]; ys[#ys + 1] = v[2]
+      end
+      table.sort(xs); table.sort(ys)
+      local mid = math.floor((#xs + 1) / 2)
+      local tx, ty = xs[mid], ys[mid]
+      local dx, dy = (tx - sp[1]) * mw / 100, (ty - sp[2]) * mh / 100
+      local along = dx * txv + dy * tyv
+      local lx, ly = dx - along * txv, dy - along * tyv
+      local offset = math.sqrt(lx * lx + ly * ly)
+      if offset > 25 then  -- consistent deviation worth adopting
+        nx = sp[1] + lx * factor * 100 / mw
+        ny = sp[2] + ly * factor * 100 / mh
+        local mx, my = (nx - sp[1]) * mw / 100, (ny - sp[2]) * mh / 100
+        local move = math.sqrt(mx * mx + my * my)
+        if move > maxMove then maxMove = move end
+        changed = changed + 1
+        if not inStretch then stretches = stretches + 1 end
+        inStretch = true
+      else
+        inStretch = false
+      end
+    else
+      inStretch = false
+    end
+    out[#out + 1] = { math.floor(nx * 100 + 0.5) / 100,
+                      math.floor(ny * 100 + 0.5) / 100 }
+  end
+  if changed < 3 or maxMove < 20 then return nil end
+  -- Light circular smoothing, same as multi-lap optimizer.
+  local smooth = {}
+  for i = 1, #out do
+    local prev = out[(i - 2) % #out + 1]
+    local cur = out[i]
+    local nxt = out[i % #out + 1]
+    smooth[i] = { math.floor((prev[1] + cur[1] * 2 + nxt[1]) / 4
+                    * 100 + 0.5) / 100,
+                  math.floor((prev[2] + cur[2] * 2 + nxt[2]) / 4
+                    * 100 + 0.5) / 100 }
+  end
+  return smooth, { changed = changed, stretches = stretches,
+                   maxMove = math.floor(maxMove + 0.5),
+                   laps = #clean, detourPts = detourPts }
+end
+
+-- Persist an accepted refinement; applies everywhere the route
+-- is drawn/navigated. Runs = accepted refinements for this route.
+FF.AcceptRefinement = function(tr, newPath, stats, autoFuture)
+  if not db or not tr or not newPath then return false end
+  db.refinedRoutes = db.refinedRoutes or {}
+  db.routeAutoRefine = db.routeAutoRefine or {}
+  local prev = db.refinedRoutes[tr.key]
+  local wps
+  if stats and stats.waypoints and #stats.waypoints >= 3 then
+    -- Manual edit / Add waypoint: keep the exact numbered points.
+    -- Smoothing here could silently drop the point just added.
+    wps = {}
+    for _, pt in ipairs(stats.waypoints) do
+      wps[#wps + 1] = { pt[1], pt[2] }
+    end
+  else
+    wps = FF.SmoothPoints(newPath, tr.mapID, 30)
+    if not wps or #wps < 3 then wps = newPath end
+  end
+  db.refinedRoutes[tr.key] = {
+    name = tr.name, zone = tr.zone, mapID = tr.mapID,
+    customId = tr.customId, path = newPath, waypoints = wps,
+    runs = ((prev and prev.runs) or 0)
+      + ((stats and stats.manual) and 0 or 1),
+    manual = (stats and stats.manual) and true
+      or (prev and prev.manual) or nil,
+    lapsTotal = ((prev and prev.lapsTotal) or 0)
+      + ((stats and stats.laps) or 1),
+    updatedAt = time and time() or nil,
+  }
+  if autoFuture then db.routeAutoRefine[tr.key] = true end
+  if tr.farmRef then FF.ApplyRefinedRoute(tr.farmRef) end
+  local canonical = tr.farmRef
+  if tr.customId then
+    FF.RebuildCustomFarms()
+    for _, cf in ipairs(FF.CustomFarms()) do
+      if cf.customId == tr.customId then canonical = cf break end
+    end
+    if canonical then FF.ApplyRefinedRoute(canonical) end
+  end
+  -- v1.2.21: minimap/nav held the pre-edit path table. Push the
+  -- accepted line into every active destination right now.
+  if canonical then
+    FF.SyncActiveRoute(canonical, nil, nil, { redrawMap = true })
+  end
+  Print("Route refined: " .. tr.name .. " ("
+        .. FF.RefinedLabel({ refinedRuns =
+             db.refinedRoutes[tr.key].runs,
+             refinedManual = db.refinedRoutes[tr.key].manual })
+        .. "; Reset in the expanded row restores "
+        .. "the original line).")
+  RefreshPanel()
+  return true
+end
+
+-- Old-line preview overlay (faded) drawn over the new line.
+FF.previewFrames = {}
+FF.HideRefinePreview = function()
+  FF.previewOldPath = nil
+  for _, f in ipairs(FF.previewFrames) do f:Hide() end
+end
+FF.DrawRefinePreview = function(canvas, w, h)
+  if not FF.previewOldPath or not canvas then return end
+  local _, _, routeThick, routeOpacity = FF.RouteStyle()
+  local path = FF.previewOldPath
+  local atan2 = math.atan2 or math.atan
+  local idx = 0
+  for i = 1, #path do
+    local a, b = path[i], path[i % #path + 1]
+    local dx = ((b[1] - a[1]) / 100) * w
+    local dy = -((b[2] - a[2]) / 100) * h
+    local len = math.sqrt(dx * dx + dy * dy)
+    if len > 1 then
+      idx = idx + 1
+      local f = FF.previewFrames[idx]
+      if not f then
+        f = CreateFrame("Frame", nil, UIParent)
+        local bar = f:CreateTexture(nil, "ARTWORK")
+        bar:SetAllPoints()
+        bar:SetTexture("Interface\\Buttons\\WHITE8X8")
+        f.bar = bar
+        FF.previewFrames[idx] = f
+      end
+      f:SetParent(canvas)
+      f:SetFrameStrata("HIGH")
+      local lvl = (canvas.GetFrameLevel and canvas:GetFrameLevel() or 1)
+      f:SetFrameLevel(lvl + 99)  -- under the new line (+100)
+      f:SetScale(1)
+      f:SetSize(len, math.max(1, routeThick * 0.65))
+      f:ClearAllPoints()
+      f:SetPoint("CENTER", canvas, "TOPLEFT",
+        ((a[1] + b[1]) / 200) * w, -((a[2] + b[2]) / 200) * h)
+      f.bar:ClearAllPoints(); f.bar:SetAllPoints()
+      -- faded parchment-grey: the OLD line
+      f.bar:SetVertexColor(0.85, 0.80, 0.70, routeOpacity * 0.37)
+      if f.bar.SetRotation and atan2 then
+        Safe(f.bar.SetRotation, f.bar, atan2(-dy, dx))
+      end
+      f.bar:Show()
+      f:Show()
+    end
+  end
+  for i = idx + 1, #FF.previewFrames do FF.previewFrames[i]:Hide() end
+end
+
+-- Evaluate tracked laps; suggest (or auto-accept if opted in).
+FF.OfferRouteRefinement = function(tr, when)
+  if not tr or not db then return end
+  if db.settings and db.settings.routeLearning == false then return end
+  local laps = {}
+  for _, lap in ipairs(tr.laps or {}) do laps[#laps + 1] = lap end
+  if #tr.points >= 8 then
+    -- Partial lap counts only if it covered most of the loop.
+    local baseLen = FF.PathLengthYd(tr.baseline, tr.mapID, true)
+    local partLen = FF.PathLengthYd(tr.points, tr.mapID, false)
+    if #laps == 0 and partLen >= math.max(700, baseLen * 0.6) then
+      laps[#laps + 1] = tr.points
+    elseif #laps > 0 and partLen >= baseLen * 0.7 then
+      laps[#laps + 1] = tr.points
+    end
+  end
+  if #laps == 0 then return end
+  local prev = db.refinedRoutes and db.refinedRoutes[tr.key]
+  local newPath, stats = FF.MergeRefinement(tr.baseline, laps,
+                                            tr.mapID,
+                                            prev and prev.runs)
+  if not newPath then
+    if when == "stop" then
+      Print("Route learning: " .. tr.name
+            .. " - ridden path matches the stored line, "
+            .. "no refinement suggested.")
+    end
+    return
+  end
+  if db.routeAutoRefine and db.routeAutoRefine[tr.key] then
+    FF.AcceptRefinement(tr, newPath, stats, true)
+    Print("  (auto-accepted: 'accept all future' is on for "
+          .. "this route; Reset in the expanded row undoes it.)")
+    return
+  end
+  FF.ShowRefineDialog(tr, newPath, stats)
+end
+
+FF.ShowRefineDialog = function(tr, newPath, stats)
+  local f = FF.MakeDialog("refineDialog", "Refine route?", 460, 300)
+  if not f.body then
+    f.body = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    FF.StyleText(f.body, 12, FF.PARCH_RGB)
+    f.body:SetPoint("TOPLEFT", 16, -52)
+    f.body:SetPoint("TOPRIGHT", -16, -52)
+    f.body:SetJustifyH("LEFT"); f.body:SetWordWrap(true)
+    f.autoCheck = CreateFrame("CheckButton", nil, f,
+                              "UICheckButtonTemplate")
+    f.autoCheck:SetSize(22, 22)
+    f.autoCheck:SetPoint("TOPLEFT", 16, -176)
+    local al = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    FF.StyleText(al, 12, FF.PARCH_RGB)
+    al:SetPoint("LEFT", f.autoCheck, "RIGHT", 0, 0)
+    al:SetText(PARCH .. "Accept all future refinements for this route|r")
+    f.acceptBtn = GoldButton(f, "Accept", 110, 24)
+    f.acceptBtn:SetPoint("BOTTOMLEFT", 16, 14)
+    f.rejectBtn = GoldButton(f, "Reject", 110, 24)
+    f.rejectBtn:SetPoint("LEFT", f.acceptBtn, "RIGHT", 8, 0)
+    f.previewBtn = GoldButton(f, "Preview on map", 150, 24)
+    f.previewBtn:SetPoint("LEFT", f.rejectBtn, "RIGHT", 8, 0)
+  end
+  f._tr, f._newPath, f._stats = tr, newPath, stats
+  f.autoCheck:SetChecked(false)
+  f.titleText:SetText(GOLD .. "Refine route from this run?|r")
+  f.body:SetText(PARCH .. tr.name .. "|r\n"
+    .. MUTED .. "Your ridden path consistently deviates from the "
+    .. "stored line. Proposed: |r" .. GOLD .. stats.changed
+    .. " waypoint changes|r" .. MUTED .. " across "
+    .. stats.stretches .. " stretch(es), biggest shift ~"
+    .. stats.maxMove .. " yd, from " .. stats.laps .. " lap(s)"
+    .. (stats.detourPts > 0
+        and ("; " .. stats.detourPts
+             .. " one-off detour vote(s) pruned") or "")
+    .. ".\nPreview shows the NEW line in route color over the "
+    .. "OLD line faded. Nothing changes unless you Accept.|r")
+  local function closePreview()
+    FF.HideRefinePreview()
+  end
+  f.acceptBtn:SetScript("OnClick", function()
+    local auto = f.autoCheck:GetChecked() and true or false
+    closePreview()
+    f:Hide()
+    FF.AcceptRefinement(f._tr, f._newPath, f._stats, auto)
+    if pinsFarm and pinsFarm.name == f._tr.name then
+      RefreshPins(false)
+    end
+  end)
+  f.rejectBtn:SetScript("OnClick", function()
+    closePreview()
+    f:Hide()
+    Print("Refinement rejected for " .. f._tr.name
+          .. " - stored line unchanged.")
+  end)
+  f.previewBtn:SetScript("OnClick", function()
+    -- Draw NEW line as the armed route, OLD line faded under it.
+    local previewFarm = {
+      name = tr.name, zone = tr.zone, mapID = tr.mapID,
+      kind = "mining", waypoints = FF.SmoothPoints(newPath,
+                                                   tr.mapID, 30),
+      path = newPath, coords = newPath, nodes = #newPath,
+      loopMin = 0, expHarvests = 0, gph = 0,
+    }
+    if not previewFarm.waypoints or #previewFarm.waypoints < 3 then
+      previewFarm.waypoints = newPath
+    end
+    FF.previewOldPath = tr.baseline
+    pinsFarm = previewFarm
+    pinsEnabledFor = tr.name
+    pinsForce = false
+    pinLastKey = nil
+    OpenMapToFarm(previewFarm)
+    RefreshPins(false)
+  end)
+  f:SetScript("OnHide", function() FF.HideRefinePreview() end)
+  f:Show()
+end
+
+----------------------------------------------------------------------
+-- v1.2.10 manual waypoint editing: "Edit waypoints" on a route
+-- row opens map edit mode - numbered dots drag to move, click a
+-- line segment to insert a point there, right-click a point to
+-- delete it, Undo steps back, Save/Cancel on the edit bar. Save
+-- stores the edited line as the refined-route override (same
+-- store as accepted learning suggestions); Reset route in the
+-- expanded row restores the original. Cancel changes nothing.
+----------------------------------------------------------------------
+FF.editState = nil
+FF.editFrames = {}
+FF.CopyPoints = function(points)
+  local out = {}
+  for _, p in ipairs(points or {}) do
+    out[#out + 1] = { p[1], p[2] }
+  end
+  return out
+end
+FF.CursorMapCoords = function(canvas)
+  if not canvas or not GetCursorPosition then return nil end
+  local cx, cy = GetCursorPosition()
+  local scale = (canvas.GetEffectiveScale
+                 and canvas:GetEffectiveScale()) or 1
+  if not scale or scale == 0 then scale = 1 end
+  local left, top = canvas:GetLeft(), canvas:GetTop()
+  local w, h = canvas:GetWidth() or 0, canvas:GetHeight() or 0
+  if not left or not top or w <= 0 or h <= 0 then return nil end
+  local x = (cx / scale - left) / w * 100
+  local y = (top - cy / scale) / h * 100
+  if x < 0 then x = 0 elseif x > 100 then x = 100 end
+  if y < 0 then y = 0 elseif y > 100 then y = 100 end
+  return math.floor(x * 100 + 0.5) / 100,
+         math.floor(y * 100 + 0.5) / 100
+end
+FF.EditPushHistory = function()
+  local st = FF.editState
+  if not st then return end
+  st.history[#st.history + 1] = FF.CopyPoints(st.points)
+  if #st.history > 50 then table.remove(st.history, 1) end
+end
+FF.UpdateEditBar = function()
+  local st, bar = FF.editState, FF.editBar
+  if not st or not bar then return end
+  bar.text:SetText(GOLD .. "Editing waypoints|r" .. PARCH .. " - "
+    .. st.farm.name .. " - " .. #st.points
+    .. " points. Drag dots, click line to add, "
+    .. "right-click dot to delete.|r")
+end
+FF.HideEditOverlay = function()
+  for _, f in ipairs(FF.editFrames) do f:Hide() end
+  if FF.editBar then FF.editBar:Hide() end
+end
+-- Draw editable line + numbered draggable dots on the map canvas.
+FF.DrawEditOverlay = function(canvas, w, h)
+  local st = FF.editState
+  if not st or not canvas then return end
+  local rc, ro, routeThick, routeOpacity = FF.RouteStyle()
+  local pts = st.points
+  local atan2 = math.atan2 or math.atan
+  local idx = 0
+  local function nextFrame(kind)
+    idx = idx + 1
+    local f = FF.editFrames[idx]
+    if not f or f._kind ~= kind then
+      if kind == "dot" then
+        f = CreateFrame("Button", nil, UIParent)
+        local dot = f:CreateTexture(nil, "ARTWORK")
+        dot:SetAllPoints()
+        dot:SetTexture(DOT_TEX)
+        f.dot = dot
+        local label = f:CreateFontString(nil, "OVERLAY",
+                                         "GameFontNormalSmall")
+        label:SetPoint("CENTER")
+        f.label = label
+      else
+        f = CreateFrame("Button", nil, UIParent)
+        local outline = f:CreateTexture(nil, "BACKGROUND")
+        outline:SetTexture("Interface\\Buttons\\WHITE8X8")
+        f.outline = outline
+        local bar = f:CreateTexture(nil, "ARTWORK")
+        bar:SetTexture("Interface\\Buttons\\WHITE8X8")
+        f.bar = bar
+      end
+      f._kind = kind
+      FF.editFrames[idx] = f
+    end
+    f:SetParent(canvas)
+    f:SetFrameStrata("HIGH")
+    local lvl = (canvas.GetFrameLevel and canvas:GetFrameLevel() or 1)
+    f:SetFrameLevel(lvl + 120)
+    f:SetScale(1)
+    f:EnableMouse(true)
+    if f.RegisterForClicks then
+      Safe(f.RegisterForClicks, f, "AnyUp", "AnyDown")
+    end
+    return f
+  end
+  -- Segments first (click to insert), dots on top.
+  for i = 1, #pts do
+    local a, b = pts[i], pts[i % #pts + 1]
+    local dx = ((b[1] - a[1]) / 100) * w
+    local dy = -((b[2] - a[2]) / 100) * h
+    local len = math.sqrt(dx * dx + dy * dy)
+    if len > 1 then
+      local f = nextFrame("seg")
+      f:SetSize(len, math.max(16, routeThick + 10))  -- fat click target
+      f:ClearAllPoints()
+      f:SetPoint("CENTER", canvas, "TOPLEFT",
+        ((a[1] + b[1]) / 200) * w, -((a[2] + b[2]) / 200) * h)
+      f.outline:ClearAllPoints()
+      f.outline:SetPoint("CENTER")
+      f.outline:SetSize(len, routeThick + 2.5)
+      f.outline:SetVertexColor(ro[1], ro[2], ro[3], routeOpacity * 0.95)
+      f.bar:ClearAllPoints()
+      f.bar:SetPoint("CENTER")
+      f.bar:SetSize(len, routeThick)
+      f.bar:SetVertexColor(rc[1], rc[2], rc[3], routeOpacity)
+      if atan2 then
+        if f.outline.SetRotation then
+          Safe(f.outline.SetRotation, f.outline, atan2(-dy, dx))
+        end
+        if f.bar.SetRotation then
+          Safe(f.bar.SetRotation, f.bar, atan2(-dy, dx))
+        end
+      end
+      f.outline:Show(); f.bar:Show()
+      local segIdx = i
+      f:SetScript("OnMouseDown", function(_, button)
+        if button ~= "LeftButton" then return end
+        local x, y = FF.CursorMapCoords(canvas)
+        if not x then return end
+        FF.EditPushHistory()
+        table.insert(FF.editState.points, segIdx + 1, { x, y })
+        FF.UpdateEditBar()
+        FF.SyncActiveRoute(FF.editState.farm, FF.editState.points,
+                           FF.editState.points, { preview = true })
+        RefreshPins(false)
+      end)
+      f:Show()
+    end
+  end
+  for i, p in ipairs(pts) do
+    local f = nextFrame("dot")
+    f:SetFrameLevel((canvas.GetFrameLevel
+                     and canvas:GetFrameLevel() or 1) + 130)
+    f:SetSize(22, 22)
+    f:ClearAllPoints()
+    f:SetPoint("CENTER", canvas, "TOPLEFT",
+               (p[1] / 100) * w, -(p[2] / 100) * h)
+    f.dot:ClearAllPoints(); f.dot:SetAllPoints()
+    f.dot:SetVertexColor(rc[1], rc[2], rc[3], math.min(1, routeOpacity + 0.02))
+    f.dot:Show()
+    f.label:SetText("|cff1a1206" .. i .. "|r")
+    local ptIdx = i
+    if f.RegisterForDrag then Safe(f.RegisterForDrag, f, "LeftButton") end
+    f:SetScript("OnMouseDown", function(_, button)
+      if button == "RightButton" then
+        if #FF.editState.points <= 3 then
+          Print("A route needs at least 3 waypoints.")
+          return
+        end
+        FF.EditPushHistory()
+        table.remove(FF.editState.points, ptIdx)
+        FF.UpdateEditBar()
+        FF.SyncActiveRoute(FF.editState.farm, FF.editState.points,
+                           FF.editState.points, { preview = true })
+        RefreshPins(false)
+      end
+    end)
+    f:SetScript("OnDragStart", function(self)
+      FF.EditPushHistory()
+      self._dragging = true
+    end)
+    f:SetScript("OnDragStop", function(self)
+      self._dragging = false
+      self:SetScript("OnUpdate", nil)
+      if FF.editState then
+        FF.SyncActiveRoute(FF.editState.farm, FF.editState.points,
+                           FF.editState.points, { preview = true })
+      end
+      RefreshPins(false)
+    end)
+    f:SetScript("OnUpdate", function(self)
+      if not self._dragging then return end
+      local x, y = FF.CursorMapCoords(canvas)
+      if x and FF.editState.points[ptIdx] then
+        FF.editState.points[ptIdx] = { x, y }
+        FF.DrawEditOverlay(canvas, w, h)
+        -- Live minimap preview while dragging (throttled; the
+        -- final position syncs again on drag stop).
+        local now = (GetTime and GetTime()) or 0
+        if now - (FF.editState._syncAt or 0) > 0.1 then
+          FF.editState._syncAt = now
+          FF.SyncActiveRoute(FF.editState.farm, FF.editState.points,
+                             FF.editState.points, { preview = true })
+        end
+      end
+    end)
+    f:Show()
+  end
+  for i = idx + 1, #FF.editFrames do FF.editFrames[i]:Hide() end
+  FF.UpdateEditBar()
+end
+FF.EndWaypointEdit = function(save)
+  local st = FF.editState
+  if not st then return end
+  FF.editState = nil
+  FF.HideEditOverlay()
+  if not save then
+    -- Preview synced the minimap to unsaved points; revert it to
+    -- the stored line before anything else redraws.
+    FF.ApplyRefinedRoute(st.farm)
+    FF.SyncActiveRoute(st.farm)
+  end
+  if save then
+    if #st.points < 3 then
+      Print("Route needs at least 3 waypoints - edit discarded.")
+    else
+      FF.AcceptRefinement({
+        key = FF.RouteKey(st.farm), name = st.farm.name,
+        zone = st.farm.zone,
+        mapID = st.farm.mapID or st.farm._mapID,
+        customId = st.farm.customId, farmRef = st.farm,
+      }, FF.CopyPoints(st.points),
+        { laps = 0, manual = true,
+          waypoints = FF.CopyPoints(st.points) })
+      Print("Waypoints saved for " .. st.farm.name
+            .. " (" .. #st.points
+            .. " points; Reset route restores the original).")
+    end
+  else
+    Print("Waypoint edit cancelled - " .. st.farm.name
+          .. " unchanged.")
+  end
+  RefreshPins(false)
+  RefreshPanel()
+end
+FF.StartWaypointEdit = function(farm)
+  if not farm or not farm.waypoints or #farm.waypoints < 3 then
+    Print("This farm has no route waypoints to edit.")
+    return
+  end
+  if FF.editState then
+    if FF.editState.farm == farm
+       or FF.RouteKey(FF.editState.farm) == FF.RouteKey(farm) then
+      OpenMapToFarm(FF.editState.farm)
+      RefreshPins(false)
+      Print("Already editing waypoints: " .. farm.name .. ".")
+    else
+      Print("Finish or cancel editing " .. FF.editState.farm.name
+            .. " first (Save/Cancel on the edit bar).")
+    end
+    return
+  end
+  FF.ApplyRefinedRoute(farm)
+  FF.editState = { farm = farm,
+                   points = FF.CopyPoints(farm.waypoints),
+                   history = {} }
+  if not FF.editBar then
+    local bar = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
+    bar:SetSize(760, 40)
+    bar:SetPoint("TOP", UIParent, "TOP", 0, -70)
+    bar:SetFrameStrata("DIALOG")
+    bar:SetMovable(true); bar:EnableMouse(true)
+    bar:RegisterForDrag("LeftButton")
+    bar:SetScript("OnDragStart", function(self) self:StartMoving() end)
+    bar:SetScript("OnDragStop",
+                  function(self) self:StopMovingOrSizing() end)
+    StyleFrame(bar)
+    bar.text = bar:CreateFontString(nil, "OVERLAY",
+                                    "GameFontHighlight")
+    FF.StyleText(bar.text, 12, FF.PARCH_RGB)
+    bar.text:SetPoint("LEFT", 12, 0)
+    bar.text:SetPoint("RIGHT", -330, 0)
+    bar.text:SetJustifyH("LEFT"); bar.text:SetWordWrap(true)
+    local save = GoldButton(bar, "Save", 80, 24)
+    save:SetPoint("RIGHT", -12, 0)
+    save:SetScript("OnClick", function() FF.EndWaypointEdit(true) end)
+    local cancel = GoldButton(bar, "Cancel", 90, 24)
+    cancel:SetPoint("RIGHT", save, "LEFT", -6, 0)
+    cancel:SetScript("OnClick",
+                     function() FF.EndWaypointEdit(false) end)
+    local undo = GoldButton(bar, "Undo", 80, 24)
+    undo:SetPoint("RIGHT", cancel, "LEFT", -6, 0)
+    undo:SetScript("OnClick", function()
+      local st = FF.editState
+      if st and #st.history > 0 then
+        st.points = table.remove(st.history)
+        FF.UpdateEditBar()
+        FF.SyncActiveRoute(st.farm, st.points, st.points,
+                           { preview = true })
+        RefreshPins(false)
+      else
+        Print("Nothing to undo.")
+      end
+    end)
+    FF.editBar = bar
+  end
+  FF.editBar:Show()
+  FF.UpdateEditBar()
+  FF.SyncActiveRoute(farm, FF.editState.points, FF.editState.points,
+                     { preview = true })
+  pinsFarm = farm
+  pinsEnabledFor = farm.name
+  pinsForce = false
+  pinLastKey = nil
+  if panel and panel:IsShown() then panel:Hide() end
+  OpenMapToFarm(farm)
+  RefreshPins(false)
+  Print("Editing waypoints: " .. farm.name
+        .. " - drag numbered dots, click the line to add a point, "
+        .. "right-click a dot to delete. Save/Cancel on the edit bar.")
+end
+
+
+-- v1.2.21 HUD/slash/keybind "Add waypoint here": insert the
+-- player's position into the active route ordered by nearest
+-- segment (closed loop unless farm.open). Persisted immediately
+-- as the refined override; exact numbered waypoints are kept and
+-- the denser path polyline gets the same point inserted so the
+-- terrain line is preserved. While map-editing, inserts into the
+-- unsaved edit points instead (Save persists, Cancel discards).
+FF.NearestSegmentInsert = function(points, x, y, mapID, open)
+  if not points or #points < 2 then return nil end
+  local mw, mh = MapSizeYards(mapID)
+  local px, py = x * mw / 100, y * mh / 100
+  local lastSeg = open and (#points - 1) or #points
+  local bestIdx, bestD, bestT = nil, nil, 0
+  for i = 1, lastSeg do
+    local a = points[i]
+    local b = points[i % #points + 1]
+    local ax, ay = a[1] * mw / 100, a[2] * mh / 100
+    local bx, by = b[1] * mw / 100, b[2] * mh / 100
+    local dx, dy = bx - ax, by - ay
+    local len2 = dx * dx + dy * dy
+    local t = 0
+    if len2 > 0 then
+      t = ((px - ax) * dx + (py - ay) * dy) / len2
+      if t < 0 then t = 0 elseif t > 1 then t = 1 end
+    end
+    local qx, qy = ax + dx * t, ay + dy * t
+    local d = (px - qx) ^ 2 + (py - qy) ^ 2
+    if not bestD or d < bestD then
+      bestIdx, bestD, bestT = i, d, t
+    end
+  end
+  if not bestIdx then return nil end
+  local insertAt = bestIdx + 1
+  if open and bestIdx == #points - 1 and bestT >= 1 then
+    insertAt = #points + 1
+  elseif open and bestIdx == 1 and bestT <= 0 then
+    insertAt = 1
+  end
+  return insertAt, math.sqrt(bestD), bestIdx
+end
+FF.ActiveRouteFarm = function()
+  local farm = (session and session.farmRef)
+    or (navDest and navDest.farm) or pinsFarm or selectedFarm
+  if farm and farm.waypoints and #farm.waypoints >= 3
+     and farm.kind ~= "free" then
+    return farm
+  end
+  return nil
+end
+FF.AddWaypointHere = function()
+  if FF.corpseRun then
+    Print("Corpse run - resurrect before adding a waypoint.")
+    return false
+  end
+  local zone, mapID, x, y = FF.PlayerZonePos()
+  if not x or not mapID then
+    Print("Cannot read your map position here.")
+    return false
+  end
+  x = math.floor(x * 100 + 0.5) / 100
+  y = math.floor(y * 100 + 0.5) / 100
+  -- Editing on the map: insert into the unsaved edit line.
+  if FF.editState then
+    local st = FF.editState
+    local farmMapID = st.farm._mapID or st.farm.mapID
+    if farmMapID and mapID ~= farmMapID then
+      Print("You are not in " .. st.farm.zone
+            .. " - waypoint not added.")
+      return false
+    end
+    local insertAt, dist = FF.NearestSegmentInsert(
+      st.points, x, y, farmMapID or mapID, st.farm.open)
+    if not insertAt then return false end
+    FF.EditPushHistory()
+    table.insert(st.points, insertAt, { x, y })
+    FF.UpdateEditBar()
+    FF.SyncActiveRoute(st.farm, st.points, st.points,
+                       { preview = true })
+    RefreshPins(false)
+    Print(string.format(
+      "Waypoint added to edit at %.1f, %.1f (point %d of %d, %.0f yd from line) - Save to keep it.",
+      x, y, insertAt, #st.points, dist or 0))
+    return true
+  end
+  local farm = FF.ActiveRouteFarm()
+  if not farm then
+    Print("No active route - start a route farm first, then Add waypoint.")
+    return false
+  end
+  FF.ApplyRefinedRoute(farm)
+  local farmMapID = farm._mapID or farm.mapID
+  if (farmMapID and mapID ~= farmMapID)
+     or (not farmMapID and FF.CanonZone(zone) ~= FF.CanonZone(farm.zone)) then
+    Print("You are in " .. tostring(zone) .. ", not " .. farm.zone
+          .. " - waypoint not added to " .. farm.name .. ".")
+    return false
+  end
+  farmMapID = farmMapID or mapID
+  local mw, mh = MapSizeYards(farmMapID)
+  for i, wp in ipairs(farm.waypoints) do
+    local dx, dy = (x - wp[1]) * mw / 100, (y - wp[2]) * mh / 100
+    if dx * dx + dy * dy < 64 then  -- within 8 yd
+      Print("Already at waypoint " .. i .. " of " .. farm.name
+            .. " - move a little and add again.")
+      return false
+    end
+  end
+  local wps = FF.CopyPoints(farm.waypoints)
+  local insertAt, dist, segIdx = FF.NearestSegmentInsert(
+    wps, x, y, farmMapID, farm.open)
+  if not insertAt then return false end
+  table.insert(wps, insertAt, { x, y })
+  local path = FF.CopyPoints(
+    (farm.path and #farm.path > 1) and farm.path or farm.waypoints)
+  local pathInsert = FF.NearestSegmentInsert(
+    path, x, y, farmMapID, farm.open)
+  if pathInsert then table.insert(path, pathInsert, { x, y }) end
+  local ok = FF.AcceptRefinement({
+    key = FF.RouteKey(farm), name = farm.name, zone = farm.zone,
+    mapID = farmMapID, customId = farm.customId, farmRef = farm,
+  }, path, { laps = 0, manual = true, waypoints = wps })
+  if not ok then return false end
+  local prevLabel = farm.open and insertAt == 1 and "start"
+    or tostring(insertAt > 1 and insertAt - 1 or #wps)
+  local nextLabel = farm.open and insertAt == #wps and "end"
+    or tostring(insertAt < #wps and insertAt + 1 or 1)
+  Print(string.format(
+    "Waypoint added to %s at %.1f, %.1f - now point %d of %d (between %s and %s, %.0f yd from line). Minimap/nav updated.",
+    farm.name, x, y, insertAt, #wps, prevLabel, nextLabel, dist or 0))
+  RefreshPanel()
+  return true
+end
+FF.EditActiveWaypoints = function()
+  local farm = FF.ActiveRouteFarm()
+  if not farm then
+    Print("No active route to edit - start a route farm first.")
+    return false
+  end
+  FF.StartWaypointEdit(farm)
+  return true
+end
+
+FF.CustomRouteToFarm = function(route)
+  local mw, mh = MapSizeYards(route.mapID)
+  local dist, pts = 0, route.waypoints or {}
+  for i = 1, #pts do
+    local a, b = pts[i], pts[i % #pts + 1]
+    local dx, dy = (b[1] - a[1]) * mw / 100, (b[2] - a[2]) * mh / 100
+    dist = dist + math.sqrt(dx * dx + dy * dy)
+  end
+  local kindMap = { mining = "mining", herbalism = "herbalism",
+                    mob = "open", free = "custom" }
+  local profMap = { mining = "Mining", herbalism = "Herbalism" }
+  return {
+    name = route.name, zone = route.zone, mapID = route.mapID,
+    kind = kindMap[route.kind] or "custom", customKind = route.kind,
+    prof = profMap[route.kind], custom = true, customId = route.id,
+    author = route.author, notes = route.notes,
+    markers = FF.NormalizeMarkers(route.markers, route.mapID),
+    laps = route.laps,
+    note = (route.notes and route.notes ~= "" and route.notes .. " " or "")
+      .. "Custom route (" .. (FF.CUSTOM_KINDS[route.kind] or route.kind)
+      .. (route.author and route.author ~= ""
+          and (", by " .. route.author) or "")
+      .. (route.laps and route.laps > 1
+          and (", optimized from " .. route.laps .. " laps") or "")
+      .. "). g/hr unknown until you run it - session HUD measures it.",
+    gph = 0, level = 60, loopMin = math.max(1,
+      math.floor(dist / 11 / 60 * 10 + 0.5) / 10),
+    loopVal = 0, expHarvests = 0, nodes = #pts,
+    counts = {}, waypoints = pts, path = pts, coords = pts,
+    fp = (ZONE_GUIDE[route.zone] and ZONE_GUIDE[route.zone].fly) or nil,
+  }
+end
+FF.RebuildCustomFarms = function()
+  FF.customFarms = {}
+  for _, route in ipairs((db and db.customRoutes) or {}) do
+    if type(route) == "table" and route.name and route.zone
+       and type(route.waypoints) == "table"
+       and #route.waypoints >= 2 then
+      local cf = FF.CustomRouteToFarm(route)
+      if FF.ApplyRefinedRoute then FF.ApplyRefinedRoute(cf) end
+      FF.customFarms[#FF.customFarms + 1] = cf
+    end
+  end
+  return FF.customFarms
+end
+FF.CustomFarms = function() return FF.customFarms or {} end
+FF.FindCustomRoute = function(id)
+  for _, route in ipairs((db and db.customRoutes) or {}) do
+    if route.id == id then return route end
+  end
+  return nil
+end
+-- Save (or update by id). Duplicate names get a suffix so the
+-- favorites-by-name table can never alias two routes.
+FF.SaveCustomRoute = function(data, existingId)
+  if not db then return nil, "addon not loaded yet" end
+  db.customRoutes = db.customRoutes or {}
+  local name = tostring(data.name or ""):gsub("^%s+", ""):gsub("%s+$", "")
+  if name == "" then return nil, "give the route a name" end
+  if not data.zone or data.zone == "" then
+    return nil, "route has no zone"
+  end
+  if not data.waypoints or #data.waypoints < 2 then
+    return nil, "route needs at least 2 waypoints"
+  end
+  local base, suffix = name:sub(1, 80), 2
+  name = base
+  local function nameTaken(n)
+    for _, r in ipairs(db.customRoutes) do
+      if r.name == n and r.id ~= existingId then return true end
+    end
+    return false
+  end
+  while nameTaken(name) do
+    name = base .. " (" .. suffix .. ")"
+    suffix = suffix + 1
+  end
+  local route = existingId and FF.FindCustomRoute(existingId) or nil
+  local oldName = route and route.name or nil
+  if not route then
+    route = { id = "cr" .. tostring(time and time() or 0)
+                   .. "-" .. tostring(#db.customRoutes + 1)
+                   .. "-" .. tostring(math.random(1000, 9999)),
+              createdAt = time and time() or nil }
+    db.customRoutes[#db.customRoutes + 1] = route
+  end
+  route.name, route.zone, route.mapID = name, data.zone, data.mapID
+  route.kind = FF.CUSTOM_KINDS[data.kind] and data.kind or "free"
+  route.author = tostring(data.author or ""):sub(1, 40)
+  route.notes = tostring(data.notes or ""):sub(1, 300)
+  route.waypoints = data.waypoints
+  route.markers = FF.NormalizeMarkers(data.markers, data.mapID)
+  route.laps = (type(data.laps) == "number" and data.laps >= 1)
+    and math.floor(data.laps) or nil
+  if oldName and oldName ~= name and db.favorites
+     and db.favorites[oldName] then
+    db.favorites[oldName] = nil
+    db.favorites[name] = true
+  end
+  if expandedName == oldName then expandedName = name end
+  FF.RebuildCustomFarms()
+  return route
+end
+FF.DeleteCustomRoute = function(farm)
+  if not db or not farm or not farm.customId then return false end
+  for i, route in ipairs(db.customRoutes or {}) do
+    if route.id == farm.customId then
+      table.remove(db.customRoutes, i)
+      if db.refinedRoutes then
+        db.refinedRoutes["custom:" .. farm.customId] = nil
+      end
+      if db.routeAutoRefine then
+        db.routeAutoRefine["custom:" .. farm.customId] = nil
+      end
+      if db.favorites then db.favorites[farm.name] = nil end
+      if expandedName == farm.name then expandedName = nil end
+      FF.RebuildCustomFarms()
+      Print("Custom route deleted: " .. farm.name)
+      RefreshPanel()
+      return true
+    end
+  end
+  return false
+end
+FF.ImportCustomRouteString = function(text)
+  local route, err = FF.DecodeCustomRoute(text)
+  if not route then
+    Print("Import failed: " .. tostring(err))
+    return nil, err
+  end
+  local saved, serr = FF.SaveCustomRoute(route)
+  if not saved then
+    Print("Import failed: " .. tostring(serr))
+    return nil, serr
+  end
+  Print("Imported custom route: " .. saved.name .. " (" .. saved.zone
+        .. ", " .. #saved.waypoints .. " waypoints"
+        .. (#(saved.markers or {}) > 0
+            and (", " .. #saved.markers .. " markers") or "")
+        .. "). Find it under Farms > Custom.")
+  RefreshPanel()
+  return saved
+end
+
+----------------------------------------------------------------------
+-- v1.2.18 corpse-run navigation (tester request): on death during a
+-- session/nav, pause the route and point the arrow + minimap/world
+-- map marker back to the body; on resurrect, resume the saved
+-- destination joining the route at its nearest point. Farming
+-- timer KEEPS running (death is part of the farm's real g/hr);
+-- deaths + dead time are counted in HUD/stop summary. Spirit
+-- healer / instance / unknown corpse position all resume too.
+----------------------------------------------------------------------
+FF.corpseRun = nil
+FF.IsDeadOrGhost = function()
+  if UnitIsGhost and Safe(UnitIsGhost, "player") then return true end
+  if UnitIsDead and Safe(UnitIsDead, "player") then return true end
+  if UnitIsDeadOrGhost and Safe(UnitIsDeadOrGhost, "player") then
+    return true
+  end
+  return false
+end
+-- Last readable alive position: fallback corpse target when the
+-- corpse API is missing/secret on this client.
+FF.CaptureAlivePos = function()
+  if FF.corpseRun or FF.IsDeadOrGhost() then return end
+  local zone, mapID, x, y = FF.PlayerZonePos()
+  if x and mapID then
+    FF._lastAlivePos = { zone = zone, mapID = mapID,
+                         x = x / 100, y = y / 100 }
+  end
+end
+-- Corpse position probes, newest API first. Returns x, y (0-1).
+FF.CorpseMapPos = function(mapID)
+  local function norm(a, b)
+    local x, y = a, b
+    if type(a) == "table" or type(a) == "userdata" then
+      if a.GetXY then x, y = Safe(a.GetXY, a) end
+      if not x then x, y = a.x, a.y end
+    end
+    if not x or not y or IsSecret(x) or IsSecret(y) then return nil end
+    if x > 1 or y > 1 then x, y = x / 100, y / 100 end
+    if x <= 0 or y <= 0 or x > 1 or y > 1 then return nil end
+    return x, y
+  end
+  if C_DeathInfo and C_DeathInfo.GetCorpseMapPosition then
+    if mapID then
+      local x, y = norm(Safe(C_DeathInfo.GetCorpseMapPosition, mapID))
+      if x then return x, y end
+    end
+    local x, y = norm(Safe(C_DeathInfo.GetCorpseMapPosition))
+    if x then return x, y end
+  end
+  if GetCorpseMapPosition then
+    if mapID then
+      local x, y = norm(Safe(GetCorpseMapPosition, mapID))
+      if x then return x, y end
+    end
+    local x, y = norm(Safe(GetCorpseMapPosition))
+    if x then return x, y end
+  end
+  return nil
+end
+FF.CancelCorpseRun = function()
+  if not FF.corpseRun then return false end
+  FF.corpseRun = nil
+  if session then session._corpseRunAt = nil end
+  if FF.HideTravelPin then FF.HideTravelPin() end
+  return true
+end
+FF.OnPlayerDeath = function(source)
+  if FF.corpseRun then return false end
+  if not session and not navDest then return false end
+  local savedNav = (navDest and not navDest.isCorpse) and navDest or nil
+  local farm = (session and session.farmRef)
+               or (savedNav and savedNav.farm) or nil
+  local zone, mapID, px, py = FF.PlayerZonePos()
+  local death = nil
+  if px and mapID then
+    death = { zone = zone, mapID = mapID, x = px / 100, y = py / 100 }
+  elseif FF._lastAlivePos then
+    death = FF._lastAlivePos
+  end
+  local hintMap = (death and death.mapID)
+                  or (savedNav and savedNav.mapID)
+                  or (farm and (farm._mapID or farm.mapID))
+  local cx, cy = FF.CorpseMapPos(hintMap)
+  local inInstance, instanceType = false, nil
+  if IsInInstance then
+    inInstance, instanceType = Safe(IsInInstance)
+  end
+  local target = nil
+  if cx then
+    target = { x = cx, y = cy, mapID = hintMap,
+               zone = (death and death.zone)
+                      or (farm and farm.zone) or zone,
+               source = "corpse API" }
+  elseif death then
+    target = { x = death.x, y = death.y, mapID = death.mapID,
+               zone = death.zone, source = "death location" }
+  end
+  FF.corpseRun = {
+    savedNav = savedNav, farm = farm, deathAt = time(),
+    inInstance = inInstance and true or false,
+    instanceType = instanceType, source = source,
+    targetSource = target and target.source or nil,
+  }
+  if session then
+    session.deaths = (session.deaths or 0) + 1
+    session._corpseRunAt = time()
+    if session.routeTrack then session.routeTrack._gap = true end
+  end
+  local farmName = (farm and farm.name)
+                   or (session and session.farm) or "farm"
+  local sub
+  if inInstance then
+    sub = "Corpse run - re-enter the instance, then resurrect"
+  elseif target then
+    sub = "Route paused - resurrect to resume " .. farmName
+  else
+    sub = "Corpse position unknown - follow the map marker"
+  end
+  navDest = {
+    isCorpse = true, farm = farm or { name = farmName },
+    zone = (target and target.zone) or zone
+           or (farm and farm.zone) or "Corpse",
+    mapID = target and target.mapID or hintMap,
+    x = target and target.x or nil,
+    y = target and target.y or nil,
+    action = "Run back to your body", sub = sub,
+    name = "Run back to your body",
+    noYardage = not target and true or nil,
+  }
+  FF.ShowNavArrow()
+  if UpdateNavArrow then pcall(UpdateNavArrow) end
+  if UpdateHUD then pcall(UpdateHUD) end
+  Print("You died - corpse-run navigation on. Route paused; "
+        .. "resurrect to resume " .. farmName
+        .. " (timer keeps running).")
+  return true
+end
+-- Corpse API may only populate after releasing spirit; re-probe
+-- while ghost-running. Also poll-resurrect fallback if the
+-- PLAYER_UNGHOST event is unknown on this client.
+FF.RefreshCorpseDest = function()
+  local run = FF.corpseRun
+  if not run or not navDest or not navDest.isCorpse then return end
+  local now = (GetTime and Safe(GetTime)) or time()
+  if now - (run._probeAt or 0) < 1 then return end
+  run._probeAt = now
+  local cx, cy = FF.CorpseMapPos(navDest.mapID)
+  if cx and (cx ~= navDest.x or cy ~= navDest.y) then
+    navDest.x, navDest.y = cx, cy
+    navDest.noYardage = nil
+    run.targetSource = "corpse API"
+  end
+end
+FF.OnPlayerResurrect = function(source)
+  local run = FF.corpseRun
+  if not run then return false end
+  FF.corpseRun = nil
+  if FF.HideTravelPin then FF.HideTravelPin() end
+  if session then
+    local deadFor = math.max(0, time() - (run.deathAt or time()))
+    session.deathSecs = (session.deathSecs or 0) + deadFor
+    session._corpseRunAt = nil
+  end
+  local saved = run.savedNav
+  if saved and saved.farm and saved.isLeg then
+    -- Travel-leg state is stale after a corpse run (spirit healer
+    -- may have moved you): replan from wherever you woke up.
+    FF._resumingCorpse = true
+    SetNavTarget(saved.farm)
+    FF._resumingCorpse = nil
+    Print("Resurrected - replanning travel to " .. saved.farm.name .. ".")
+  elseif saved then
+    if saved.path then
+      saved.joined = false  -- rejoin route at nearest point
+      saved._lastRouteDist = nil
+    end
+    saved._arrivedAt = nil
+    navDest = saved
+    FF.ShowNavArrow()
+    if UpdateNavArrow then pcall(UpdateNavArrow) end
+    Print("Resurrected - resuming "
+          .. ((saved.farm and saved.farm.name) or saved.name or "route")
+          .. (saved.path and " at the nearest route point." or "."))
+  else
+    ClearNavTarget()
+    Print("Resurrected - corpse run done"
+          .. (session and "; session still running." or "."))
+  end
+  if UpdateHUD then pcall(UpdateHUD) end
+  return true
+end
+-- Poll fallback (pinWatcher, 2x/sec): catches death/rez even if
+-- PLAYER_DEAD / PLAYER_UNGHOST are unknown events here.
+FF.CheckCorpseState = function()
+  if FF.corpseRun then
+    if not FF.IsDeadOrGhost() then
+      FF.OnPlayerResurrect("poll")
+    end
+  elseif (session or navDest) and FF.IsDeadOrGhost() then
+    FF.OnPlayerDeath("poll")
+  end
+end
+
+-- Recording -----------------------------------------------------
+FF.PlayerZonePos = function()
+  local mapID = C_Map and C_Map.GetBestMapForUnit
+                and Safe(C_Map.GetBestMapForUnit, "player")
+  local zone = Safe(GetRealZoneText) or Safe(GetZoneText)
+  if not mapID then return zone, nil, nil, nil end
+  local x, y = PlayerMapPos(mapID)
+  if not x then return zone, mapID, nil, nil end
+  return zone, mapID, x * 100, y * 100
+end
+FF.RecordPointDist = function(rec, x, y)
+  local last = rec.points[#rec.points]
+  if not last then return math.huge end
+  local mw, mh = MapSizeYards(rec.mapID)
+  local dx, dy = (x - last[1]) * mw / 100, (y - last[2]) * mh / 100
+  return math.sqrt(dx * dx + dy * dy)
+end
+FF.AddRecordPoint = function(manual)
+  local rec = FF.recording
+  if not rec then
+    if manual then
+      Print("Not recording. /ffarm record start to begin a custom route.")
+    end
+    return false
+  end
+  local zone, mapID, x, y = FF.PlayerZonePos()
+  if not x then
+    if manual then Print("Cannot read your map position here.") end
+    return false
+  end
+  if mapID ~= rec.mapID then
+    if not rec._paused then
+      rec._paused = true
+      Print("Recording paused - you left " .. rec.zone
+            .. ". Points only drop in the start zone; return to resume, "
+            .. "or /ffarm record stop to save what you have.")
+    end
+    if FF.UpdateRecordBar then FF.UpdateRecordBar() end
+    return false
+  end
+  if rec._paused then
+    rec._paused = false
+    Print("Recording resumed in " .. rec.zone .. ".")
+  end
+  -- v1.2.8 lap detection: back near the lap start after really
+  -- riding the loop (distance + time + got well away from start)
+  -- completes the lap and starts the next one. More laps = the
+  -- save-time optimizer prunes node detours by consensus.
+  local startPt = rec.points[1]
+  if startPt then
+    local mw, mh = MapSizeYards(rec.mapID)
+    local dx, dy = (x - startPt[1]) * mw / 100,
+                   (y - startPt[2]) * mh / 100
+    local fromStart = math.sqrt(dx * dx + dy * dy)
+    if fromStart > (rec.maxFromStart or 0) then
+      rec.maxFromStart = fromStart
+    end
+    local now = (GetTime and GetTime()) or (time and time()) or 0
+    if #rec.points >= 8 and (rec.lapDist or 0) >= 700
+       and (rec.maxFromStart or 0) >= 250 and fromStart <= 70
+       and now - (rec.lapStartedAt or 0) >= 60 then
+      rec.laps[#rec.laps + 1] = rec.points
+      rec.points = { { math.floor(x * 100 + 0.5) / 100,
+                       math.floor(y * 100 + 0.5) / 100 } }
+      rec.lapDist, rec.maxFromStart, rec.lapStartedAt = 0, 0, now
+      rec.totalPoints = (rec.totalPoints or 0) + 1
+      Print("Lap " .. #rec.laps .. " complete - keep riding for "
+            .. "another lap (more laps = detours pruned on save), "
+            .. "or /ffarm record stop to name + save.")
+      if FF.UpdateRecordBar then FF.UpdateRecordBar() end
+      return true
+    end
+  end
+  local spacing = (db and db.settings and db.settings.recordSpacingYd)
+                  or 40
+  local minDist = manual and 5 or spacing
+  local stepDist = FF.RecordPointDist(rec, x, y)
+  if stepDist < minDist then
+    if manual then Print("Too close to the last point - move a bit first.") end
+    return false
+  end
+  if #rec.points >= 500 or (rec.totalPoints or 0) >= 2000 then
+    Print("Recording full. /ffarm record stop to save.")
+    return false
+  end
+  if stepDist ~= math.huge then
+    rec.lapDist = (rec.lapDist or 0) + stepDist
+  end
+  rec.points[#rec.points + 1] =
+    { math.floor(x * 100 + 0.5) / 100, math.floor(y * 100 + 0.5) / 100 }
+  rec.totalPoints = (rec.totalPoints or 0) + 1
+  if manual then
+    Print("Route point " .. #rec.points .. " added ("
+          .. string.format("%.1f, %.1f", x, y) .. ").")
+  end
+  if FF.UpdateRecordBar then FF.UpdateRecordBar() end
+  return true
+end
+FF.RecordingSummary = function(rec)
+  if not rec then return "not recording" end
+  return #rec.laps .. " lap(s) done, " .. #rec.points
+    .. " points this lap, " .. #(rec.markers or {}) .. " marker(s)"
+    .. (rec._paused and " (paused: wrong zone)" or "")
+end
+-- v1.2.8 drop a step marker at the current spot while recording.
+FF.AddRecordMarker = function(mtype, label, x, y)
+  local rec = FF.recording
+  if not rec then
+    Print("Not recording. /ffarm record start, then add markers "
+          .. "at NPC/portal/slow-fall spots on the loop.")
+    return false
+  end
+  if not FF.MARKER_TYPES[mtype] then mtype = "note" end
+  if not x then
+    local zone, mapID
+    zone, mapID, x, y = FF.PlayerZonePos()
+    if not x or mapID ~= rec.mapID then
+      Print("Cannot add marker here - be in " .. rec.zone
+            .. " with a readable map position.")
+      return false
+    end
+  end
+  rec.markers = rec.markers or {}
+  local before = #FF.NormalizeMarkers(rec.markers, rec.mapID)
+  rec.markers[#rec.markers + 1] =
+    { x = x, y = y, type = mtype, label = tostring(label or ""):sub(1, 60) }
+  rec.markers = FF.NormalizeMarkers(rec.markers, rec.mapID)
+  if #rec.markers == before then
+    Print("Marker already there (same type/label nearby) - skipped.")
+    return false
+  end
+  Print("Marker added: " .. FF.MarkerInstruction(rec.markers[#rec.markers])
+        .. string.format(" (%.1f, %.1f)", x, y) .. ".")
+  if FF.UpdateRecordBar then FF.UpdateRecordBar() end
+  return true
+end
+FF.StartRecording = function()
+  if FF.recording then
+    Print("Already recording (" .. FF.RecordingSummary(FF.recording)
+          .. "). /ffarm record stop to save, "
+          .. "/ffarm record cancel to discard.")
+    return
+  end
+  local zone, mapID, x, y = FF.PlayerZonePos()
+  if not zone or not mapID or not x then
+    Print("Cannot start recording here - no readable zone/map position.")
+    return
+  end
+  FF.recording = { zone = zone, mapID = mapID, points = {},
+                   laps = {}, markers = {}, lapDist = 0,
+                   maxFromStart = 0, totalPoints = 0,
+                   lapStartedAt = (GetTime and GetTime())
+                     or (time and time()) or 0,
+                   startedAt = time and time() or nil }
+  FF.AddRecordPoint(false)
+  if FF.ShowRecordBar then FF.ShowRecordBar() end
+  Print("Recording custom route in " .. zone
+        .. " - a point drops every ~"
+        .. tostring((db and db.settings
+                     and db.settings.recordSpacingYd) or 40)
+        .. " yd. Ride the loop more than once and saving "
+        .. "optimizes it (node detours pruned). Add marker at "
+        .. "NPC/slow-fall/portal spots. /ffarm record stop to save.")
+end
+FF.StopRecording = function()
+  local rec = FF.recording
+  if not rec then
+    if FF.pendingRoute then FF.ShowRouteSaveDialog(FF.pendingRoute)
+    else Print("Not recording. /ffarm record start to begin.") end
+    return
+  end
+  FF.AddRecordPoint(true)
+  local laps = {}
+  for _, lap in ipairs(rec.laps or {}) do laps[#laps + 1] = lap end
+  local partial = 0
+  if #laps == 0 then
+    if #rec.points >= 2 then laps[1] = rec.points end
+  elseif #rec.points >= 8 then
+    -- A nearly-finished last lap counts; a short tail after the
+    -- final lap line is a partial and stays out of the optimizer.
+    local lens = {}
+    for _, lap in ipairs(laps) do
+      lens[#lens + 1] = FF.PathLengthYd(lap, rec.mapID, true)
+    end
+    table.sort(lens)
+    local median = lens[math.floor((#lens + 1) / 2)]
+    if FF.PathLengthYd(rec.points, rec.mapID, false) >= median * 0.7 then
+      laps[#laps + 1] = rec.points
+    else
+      partial = #rec.points
+    end
+  else
+    partial = #rec.points
+  end
+  if #laps == 0 then
+    Print("Only " .. #rec.points .. " point(s) recorded - ride the "
+          .. "loop a bit first, or /ffarm record cancel.")
+    return
+  end
+  local optimized, stats = FF.OptimizeLaps(laps, rec.mapID)
+  if not optimized or #optimized < 2 then
+    Print("Recorded path too short to save - ride the loop a bit "
+          .. "first, or /ffarm record cancel.")
+    return
+  end
+  FF.pendingRoute = { zone = rec.zone, mapID = rec.mapID,
+                      waypoints = optimized,
+                      markers = FF.NormalizeMarkers(rec.markers,
+                                                    rec.mapID),
+                      laps = stats.laps, recorded = stats.recorded,
+                      pruned = stats.pruned, kept = stats.kept,
+                      partialPoints = partial }
+  FF.recording = nil
+  if FF.HideRecordBar then FF.HideRecordBar() end
+  FF.ShowRouteSaveDialog(FF.pendingRoute)
+end
+FF.CancelRecording = function()
+  if not FF.recording and not FF.pendingRoute then
+    Print("Nothing recording to cancel.")
+    return
+  end
+  FF.recording, FF.pendingRoute = nil, nil
+  if FF.HideRecordBar then FF.HideRecordBar() end
+  Print("Custom route recording discarded.")
+end
+
+-- Dialogs -------------------------------------------------------
+-- v1.2.14 edit-box focus fix: dialogs must sit ABOVE the panel
+-- (both were DIALOG strata, so the panel could cover/intercept
+-- the import box), and focus is retried a tick after Show -
+-- SetFocus in the same frame as Show can silently fail, leaving
+-- an edit box that looks fine but takes no typing/paste.
+FF.FocusEdit = function(eb, highlight)
+  if not eb then return end
+  if eb.EnableMouse then eb:EnableMouse(true) end
+  local function Grab()
+    if eb.SetFocus then eb:SetFocus() end
+    if highlight and eb.HighlightText then
+      Safe(eb.HighlightText, eb)
+    end
+  end
+  Grab()
+  if C_Timer and C_Timer.After then
+    C_Timer.After(0.05, function()
+      if eb.IsShown and eb:IsShown() then Grab() end
+    end)
+  end
+end
+FF.MakeDialog = function(key, title, w, h)
+  if FF[key] then
+    local existing = FF[key]
+    existing:SetFrameStrata("FULLSCREEN_DIALOG")
+    if existing.SetFrameLevel then
+      Safe(existing.SetFrameLevel, existing, 100)
+    end
+    if existing.Raise then Safe(existing.Raise, existing) end
+    return existing
+  end
+  local f = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
+  f:SetSize(w, h)
+  f:SetPoint("CENTER", UIParent, "CENTER", 0, 60)
+  f:SetFrameStrata("FULLSCREEN_DIALOG")
+  if f.SetFrameLevel then Safe(f.SetFrameLevel, f, 100) end
+  f:SetScript("OnShow", function(self)
+    if self.Raise then Safe(self.Raise, self) end
+  end)
+  f:SetMovable(true); f:EnableMouse(true)
+  f:RegisterForDrag("LeftButton")
+  f:SetScript("OnDragStart", function(self) self:StartMoving() end)
+  f:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+  StyleFrame(f)
+  local head = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+  FF.StyleText(head, 15, FF.GOLD_RGB)
+  head:SetPoint("TOPLEFT", 16, -14)
+  head:SetText(GOLD .. title .. "|r")
+  f.titleText = head
+  local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
+  close:SetPoint("TOPRIGHT", -6, -6)
+  f:Hide()
+  FF[key] = f
+  return f
+end
+FF.DialogLabel = function(parent, x, y, text)
+  local lbl = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+  FF.StyleText(lbl, 12, FF.MUTED_RGB)
+  lbl:SetPoint("TOPLEFT", x, y)
+  lbl:SetText(MUTED .. text .. "|r")
+  return lbl
+end
+FF.DialogEdit = function(parent, x, y, w)
+  local eb = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
+  eb:SetSize(w, 22)
+  eb:SetPoint("TOPLEFT", x, y)
+  eb:SetAutoFocus(false)
+  if eb.EnableMouse then eb:EnableMouse(true) end
+  if eb.SetFrameLevel and parent.GetFrameLevel then
+    Safe(eb.SetFrameLevel, eb, (parent:GetFrameLevel() or 100) + 20)
+  end
+  if eb.SetTextInsets then Safe(eb.SetTextInsets, eb, 6, 6, 0, 0) end
+  if eb.SetMaxLetters then Safe(eb.SetMaxLetters, eb, 0) end
+  -- Escape drops keyboard focus only; it must not close the dialog.
+  eb:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+  eb:SetScript("OnMouseDown", function(self) FF.FocusEdit(self) end)
+  return eb
+end
+
+FF.ShowRouteSaveDialog = function(pending, existing)
+  local f = FF.MakeDialog("routeSaveDialog", "Save custom route", 460, 330)
+  if not f.nameEdit then
+    FF.DialogLabel(f, 16, -48, "Name")
+    f.nameEdit = FF.DialogEdit(f, 20, -66, 420)
+    FF.DialogLabel(f, 16, -96, "Kind")
+    f.kindValue = "mining"
+    f.kindSeg = FF.MakeSegmented(f, 16, -114, {
+      { value = "mining", label = "Mining" },
+      { value = "herbalism", label = "Herb" },
+      { value = "mob", label = "Mob" },
+      { value = "free", label = "Free" },
+    }, function() return f.kindValue end,
+    function(v) f.kindValue = v end, 100)
+    FF.DialogLabel(f, 16, -146, "Notes (optional, shared on export)")
+    f.notesEdit = FF.DialogEdit(f, 20, -164, 420)
+    f.smoothCheck = CreateFrame("CheckButton", nil, f,
+                                "UICheckButtonTemplate")
+    f.smoothCheck:SetSize(22, 22)
+    f.smoothCheck:SetPoint("TOPLEFT", 16, -196)
+    local sl = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    FF.StyleText(sl, 12, FF.PARCH_RGB)
+    sl:SetPoint("LEFT", f.smoothCheck, "RIGHT", 0, 0)
+    sl:SetText(PARCH .. "Smooth recorded path (light)|r")
+    f.info = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    FF.StyleText(f.info, 11, FF.MUTED_RGB)
+    f.info:SetPoint("TOPLEFT", 16, -226)
+    f.info:SetPoint("TOPRIGHT", -16, -226)
+    f.info:SetJustifyH("LEFT"); f.info:SetWordWrap(true)
+    f.saveBtn = GoldButton(f, "Save route", 120, 24)
+    f.saveBtn:SetPoint("BOTTOMLEFT", 16, 14)
+    f.cancelBtn = GoldButton(f, "Cancel", 90, 24)
+    f.cancelBtn:SetPoint("LEFT", f.saveBtn, "RIGHT", 8, 0)
+    f.cancelBtn:SetScript("OnClick", function()
+      f:Hide()
+      if FF.pendingRoute then
+        Print("Route not saved yet - /ffarm record stop reopens the "
+              .. "save dialog, /ffarm record cancel discards it.")
+      end
+    end)
+  end
+  local data = existing or pending or {}
+  f._pending, f._existing = pending, existing
+  f.titleText:SetText(GOLD .. (existing and "Edit custom route"
+                               or "Save custom route") .. "|r")
+  f.nameEdit:SetText(data.name or ((data.zone or "Custom") .. " loop"))
+  f.notesEdit:SetText(data.notes or "")
+  f.kindValue = data.kind or "mining"
+  if f.kindSeg and f.kindSeg.Update then f.kindSeg.Update() end
+  -- Multi-lap routes are already consensus-smoothed; extra
+  -- Douglas-Peucker would collapse them, so default it off there.
+  f.smoothCheck:SetChecked(not existing
+    and not (data.laps and data.laps > 1)
+    and db and db.settings
+    and db.settings.recordSmooth ~= false or false)
+  f.smoothCheck:SetShown(not existing)
+  local infoText = tostring(data.zone or "?") .. " - "
+    .. tostring(#(data.waypoints or {})) .. " waypoints"
+  if data.laps and data.laps > 1 then
+    infoText = infoText .. " optimized from " .. data.laps
+      .. " laps (" .. tostring(data.recorded or "?")
+      .. " points recorded, " .. tostring(data.pruned or 0)
+      .. " detour points pruned, " .. tostring(data.kept or "?")
+      .. " kept)"
+  elseif data.laps == 1 then
+    infoText = infoText .. " (1 lap - ride it 2+ times next "
+      .. "recording to prune node detours)"
+  end
+  if #(data.markers or {}) > 0 then
+    infoText = infoText .. ", " .. #data.markers .. " marker(s)"
+  end
+  if data.partialPoints and data.partialPoints > 0 then
+    infoText = infoText .. "; " .. data.partialPoints
+      .. " partial-lap points left out"
+  end
+  f.info:SetText(MUTED .. infoText .. ". Saved routes appear in "
+    .. "the Farms tab and can be starred, run, exported "
+    .. "and shared.|r")
+  f.saveBtn:SetScript("OnClick", function()
+    local pts = data.waypoints or {}
+    if not existing and f.smoothCheck:GetChecked() then
+      pts = FF.SmoothPoints(pts, data.mapID, 15)
+    end
+    local saved, err = FF.SaveCustomRoute({
+      name = f.nameEdit:GetText(), zone = data.zone,
+      mapID = data.mapID, kind = f.kindValue,
+      author = (existing and existing.author)
+        or (db and db.character and db.character.name)
+        or Safe(UnitName, "player") or "",
+      notes = f.notesEdit:GetText(), waypoints = pts,
+      markers = data.markers, laps = data.laps,
+    }, existing and existing.id or nil)
+    if not saved then Print("Cannot save route: " .. tostring(err)) return end
+    FF.pendingRoute = nil
+    f:Hide()
+    Print("Custom route saved: " .. saved.name .. " (" .. saved.zone
+          .. ", " .. #saved.waypoints .. " waypoints"
+          .. (saved.laps and saved.laps > 1
+              and (", " .. saved.laps .. " laps optimized") or "")
+          .. (#(saved.markers or {}) > 0
+              and (", " .. #saved.markers .. " markers") or "")
+          .. "). Find it under Farms > Custom.")
+    RefreshPanel()
+  end)
+  f:Show()
+  FF.FocusEdit(f.nameEdit, true)
+end
+
+FF.ShowShareDialog = function(mode, farm)
+  local f = FF.MakeDialog("routeShareDialog", "Share custom route", 520, 360)
+  if not f.shareEdit then
+    f.info = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    FF.StyleText(f.info, 12, FF.PARCH_RGB)
+    f.info:SetPoint("TOPLEFT", 16, -48)
+    f.info:SetPoint("TOPRIGHT", -16, -48)
+    f.info:SetJustifyH("LEFT"); f.info:SetWordWrap(true)
+    -- Visible bordered well behind the text area; clicking
+    -- anywhere in the well focuses the edit box. (v1.2.14: the
+    -- edit box previously had NO anchor point as a scroll child
+    -- and no backdrop, so there was effectively nothing to
+    -- click/type/paste into.)
+    local well = CreateFrame("Frame", nil, f, "BackdropTemplate")
+    well:SetPoint("TOPLEFT", 12, -88)
+    well:SetPoint("BOTTOMRIGHT", -36, 54)
+    if well.SetBackdrop then
+      well:SetBackdrop({
+        bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        edgeSize = 12,
+        insets = { left = 3, right = 3, top = 3, bottom = 3 } })
+      well:SetBackdropColor(0.02, 0.02, 0.02, 0.92)
+      if well.SetBackdropBorderColor then
+        well:SetBackdropBorderColor(1, 0.82, 0, 0.55)
+      end
+    end
+    if well.EnableMouse then well:EnableMouse(true) end
+    local scroll = CreateFrame("ScrollFrame", nil, f,
+                               "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", 16, -92)
+    scroll:SetPoint("BOTTOMRIGHT", -40, 58)
+    if scroll.EnableMouse then scroll:EnableMouse(true) end
+    if scroll.SetFrameLevel and f.GetFrameLevel then
+      Safe(scroll.SetFrameLevel, scroll,
+           (f:GetFrameLevel() or 100) + 10)
+    end
+    local eb = CreateFrame("EditBox", nil, scroll)
+    eb:SetMultiLine(true)
+    eb:SetPoint("TOPLEFT", 4, -4)
+    eb:SetWidth(440)
+    eb:SetHeight(220)
+    eb:SetAutoFocus(false)
+    if eb.EnableMouse then eb:EnableMouse(true) end
+    if eb.SetFrameLevel and f.GetFrameLevel then
+      Safe(eb.SetFrameLevel, eb, (f:GetFrameLevel() or 100) + 30)
+    end
+    if eb.SetTextInsets then Safe(eb.SetTextInsets, eb, 4, 4, 4, 4) end
+    if eb.SetMaxLetters then Safe(eb.SetMaxLetters, eb, 0) end
+    eb:SetFontObject("ChatFontNormal")
+    -- Escape drops focus only; dialog stays open.
+    eb:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+    eb:SetScript("OnMouseDown", function(self) FF.FocusEdit(self) end)
+    scroll:SetScrollChild(eb)
+    well:SetScript("OnMouseDown", function() FF.FocusEdit(eb) end)
+    scroll:SetScript("OnMouseDown", function() FF.FocusEdit(eb) end)
+    f.shareWell = well
+    f.shareScroll = scroll
+    f.shareEdit = eb
+    f.actionBtn = GoldButton(f, "Import route", 150, 24)
+    f.actionBtn:SetPoint("BOTTOMLEFT", 16, 14)
+    f.rawBtn = GoldButton(f, "Raw string", 110, 24)
+    f.rawBtn:SetPoint("LEFT", f.actionBtn, "RIGHT", 8, 0)
+    f.rawBtn._tip = { "Raw string / Discord format",
+      "Toggle between the Discord-ready message and the bare FFROUTE code." }
+    f.closeBtn = GoldButton(f, "Close", 90, 24)
+    f.closeBtn:SetPoint("LEFT", f.rawBtn, "RIGHT", 8, 0)
+    f.closeBtn:SetScript("OnClick", function() f:Hide() end)
+  end
+  if mode == "export" and farm then
+    local route = FF.FindCustomRoute(farm.customId)
+    if not route then Print("That custom route no longer exists.") return end
+    f.titleText:SetText(GOLD .. "Export: " .. route.name .. "|r")
+    f.info:SetText(PARCH .. "Discord-ready message below. "
+      .. "Copy for Discord selects it - press Ctrl+C, paste it "
+      .. "in Discord. Friends copy the whole message and paste "
+      .. "it into ForeverFarm Import (/ffarm import).|r")
+    if farm.refinedRuns then
+      local copy = {}
+      for k, v in pairs(route) do copy[k] = v end
+      copy.waypoints = farm.path or farm.waypoints
+      route = copy
+    end
+    local shareString = FF.EncodeCustomRoute(route)
+    f._rawShare = shareString
+    f._discordShare = FF.DiscordRouteText(route, shareString)
+    f._rawMode = false
+    f.shareEdit:SetText(f._discordShare)
+    f.actionBtn:SetText("Copy for Discord")
+    f.actionBtn._tip = { "Copy for Discord",
+      "Selects the Discord-ready message. Press Ctrl+C, then paste it in Discord." }
+    f.actionBtn:SetScript("OnClick", function()
+      FF.FocusEdit(f.shareEdit, true)
+    end)
+    f.rawBtn:Show()
+    f.rawBtn:SetText("Raw string")
+    f.rawBtn:SetScript("OnClick", function()
+      f._rawMode = not f._rawMode
+      f.shareEdit:SetText(f._rawMode and f._rawShare
+                          or f._discordShare)
+      f.rawBtn:SetText(f._rawMode and "Discord format"
+                       or "Raw string")
+      FF.FocusEdit(f.shareEdit, true)
+    end)
+  elseif mode == "dataExport" then
+    f.titleText:SetText(GOLD .. "Export all ForeverFarm data|r")
+    local routes, fav, refined = FF.DataCounts(db)
+    f.info:SetText(PARCH .. routes .. " custom route(s), " .. fav
+      .. " favorite(s), " .. refined .. " refined route(s) + "
+      .. "settings. Copy (Ctrl+C) and save this FFDATA1 string "
+      .. "somewhere safe - paste it into Settings > Data > "
+      .. "Import data to restore on this or another account. "
+      .. "Updating the addon does not need this: data lives in "
+      .. "account SavedVariables, not the addon folder.|r")
+    if f.rawBtn then f.rawBtn:Hide() end
+    f.shareEdit:SetText(FF.ExportAllData())
+    f.actionBtn:SetText("Copy data string")
+    f.actionBtn:SetScript("OnClick", function()
+      FF.FocusEdit(f.shareEdit, true)
+    end)
+  elseif mode == "dataImport" then
+    f.titleText:SetText(GOLD .. "Import ForeverFarm data|r")
+    f.info:SetText(PARCH .. "Paste an FFDATA1 data string "
+      .. "(Ctrl+V). It replaces custom routes, favorites, "
+      .. "settings and refined routes - current data is backed "
+      .. "up first (Settings > Data > Restore backup).|r")
+    if f.rawBtn then f.rawBtn:Hide() end
+    f.shareEdit:SetText("")
+    f.actionBtn:SetText("Import data")
+    f.actionBtn:SetScript("OnClick", function()
+      local data, err = FF.DecodeAllData(f.shareEdit:GetText())
+      if not data then
+        Print("Cannot import data: " .. tostring(err))
+        return
+      end
+      local routes, fav, refined = FF.DataCounts(data)
+      f:Hide()
+      FF.ShowConfirm("Replace current data with the imported "
+        .. routes .. " custom route(s), " .. fav
+        .. " favorite(s), " .. refined .. " refined route(s) "
+        .. "and its settings? Current data is backed up first.",
+        function() FF.ApplyDataImport(data, "pre-import") end)
+    end)
+  else
+    f.titleText:SetText(GOLD .. "Import custom route|r")
+    f.info:SetText(PARCH .. "Paste a friend's whole Discord "
+      .. "message (Ctrl+V) - the FFROUTE code is found "
+      .. "automatically, code fences and surrounding text are "
+      .. "ignored. A bare FFROUTE2:/FFROUTE1: string works too. "
+      .. "Validated before saving.|r")
+    if f.rawBtn then f.rawBtn:Hide() end
+    f.shareEdit:SetText("")
+    f.actionBtn:SetText("Import route")
+    f.actionBtn:SetScript("OnClick", function()
+      local saved = FF.ImportCustomRouteString(f.shareEdit:GetText())
+      if saved then f:Hide() end
+    end)
+  end
+  f:Show()
+  FF.FocusEdit(f.shareEdit, mode == "export" or mode == "dataExport")
+end
+
+FF.ShowConfirm = function(text, onYes)
+  local f = FF.MakeDialog("confirmDialog", "Are you sure?", 400, 170)
+  if not f.body then
+    f.body = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    FF.StyleText(f.body, 12, FF.PARCH_RGB)
+    f.body:SetPoint("TOPLEFT", 16, -52)
+    f.body:SetPoint("TOPRIGHT", -16, -52)
+    f.body:SetJustifyH("LEFT"); f.body:SetWordWrap(true)
+    f.yesBtn = GoldButton(f, "Yes", 90, 24)
+    f.yesBtn:SetPoint("BOTTOMLEFT", 16, 14)
+    f.noBtn = GoldButton(f, "No", 90, 24)
+    f.noBtn:SetPoint("LEFT", f.yesBtn, "RIGHT", 8, 0)
+    f.noBtn:SetScript("OnClick", function() f:Hide() end)
+  end
+  f.body:SetText(PARCH .. text .. "|r")
+  f.yesBtn:SetScript("OnClick", function()
+    f:Hide()
+    if onYes then onYes() end
+  end)
+  f:Show()
+end
+
+-- v1.2.8 marker dialog: type buttons + label, position captured
+-- when the dialog opens (so typing the label doesn't move it).
+FF.ShowMarkerDialog = function()
+  local rec = FF.recording
+  if not rec then
+    Print("Not recording. /ffarm record start, then add markers "
+          .. "at NPC/portal/slow-fall spots on the loop.")
+    return
+  end
+  local zone, mapID, x, y = FF.PlayerZonePos()
+  if not x or mapID ~= rec.mapID then
+    Print("Cannot add marker here - be in " .. rec.zone .. ".")
+    return
+  end
+  local f = FF.MakeDialog("markerDialog", "Add route marker", 480, 250)
+  if not f.labelEdit then
+    FF.DialogLabel(f, 16, -48, "Marker type")
+    f.markerType = "npc"
+    local opts = {}
+    for _, key in ipairs(FF.MARKER_ORDER) do
+      opts[#opts + 1] = { value = key,
+        label = FF.MARKER_TYPES[key].label, width = 86 }
+    end
+    f.typeSeg = FF.MakeSegmented(f, 16, -66, opts,
+      function() return f.markerType end,
+      function(v) f.markerType = v end, 86)
+    FF.DialogLabel(f, 16, -104,
+      "Label (NPC name / what to do, shared on export)")
+    f.labelEdit = FF.DialogEdit(f, 20, -122, 440)
+    f.info = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    FF.StyleText(f.info, 11, FF.MUTED_RGB)
+    f.info:SetPoint("TOPLEFT", 16, -154)
+    f.info:SetPoint("TOPRIGHT", -16, -154)
+    f.info:SetJustifyH("LEFT"); f.info:SetWordWrap(true)
+    f.addBtn = GoldButton(f, "Add marker", 120, 24)
+    f.addBtn:SetPoint("BOTTOMLEFT", 16, 14)
+    f.addBtn:SetScript("OnClick", function()
+      if FF.AddRecordMarker(f.markerType, f.labelEdit:GetText(),
+                            f._x, f._y) then
+        f:Hide()
+      end
+    end)
+    f.cancelBtn = GoldButton(f, "Cancel", 90, 24)
+    f.cancelBtn:SetPoint("LEFT", f.addBtn, "RIGHT", 8, 0)
+    f.cancelBtn:SetScript("OnClick", function() f:Hide() end)
+  end
+  f._x, f._y = x, y
+  f.labelEdit:SetText("")
+  if f.typeSeg and f.typeSeg.Update then f.typeSeg.Update() end
+  f.info:SetText(MUTED .. string.format(
+    "Marker drops at %.1f, %.1f in %s. It shows on the map and "
+    .. "minimap, the nav arrow calls it out as you approach, and "
+    .. "it exports with the route.|r", x, y, rec.zone))
+  f:Show()
+  FF.FocusEdit(f.labelEdit)
+end
+
+-- Recording bar (small, movable, only while recording)
+FF.ShowRecordBar = function()
+  if not FF.recordBar then
+    local f = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
+    f:SetSize(472, 64)
+    f:SetPoint("TOP", UIParent, "TOP", 0, -120)
+    f:SetFrameStrata("DIALOG")
+    f:SetMovable(true); f:EnableMouse(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", function(self) self:StartMoving() end)
+    f:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+    StyleFrame(f)
+    f.text = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    FF.StyleText(f.text, 12, FF.GOLD_RGB)
+    f.text:SetPoint("TOPLEFT", 12, -8)
+    f.text:SetPoint("TOPRIGHT", -12, -8)
+    f.text:SetJustifyH("LEFT"); f.text:SetWordWrap(false)
+    local add = GoldButton(f, "Add point", 90, 22)
+    add:SetPoint("BOTTOMLEFT", 10, 8)
+    add._tip = { "Add point",
+      "Drop a waypoint here now (/ffarm record point)." }
+    add:SetScript("OnClick", function() FF.AddRecordPoint(true) end)
+    local marker = GoldButton(f, "Add marker", 104, 22)
+    marker:SetPoint("LEFT", add, "RIGHT", 6, 0)
+    marker._tip = { "Add marker",
+      "Step marker here: talk to NPC / Slow Fall / flight / portal / note (/ffarm record marker)." }
+    marker:SetScript("OnClick", function() FF.ShowMarkerDialog() end)
+    local stop = GoldButton(f, "Stop & save", 110, 22)
+    stop:SetPoint("LEFT", marker, "RIGHT", 6, 0)
+    stop._tip = { "Stop & save",
+      "Finish recording and name/save the route." }
+    stop:SetScript("OnClick", function() FF.StopRecording() end)
+    local cancel = GoldButton(f, "Cancel", 80, 22)
+    cancel:SetPoint("LEFT", stop, "RIGHT", 6, 0)
+    cancel._tip = { "Cancel recording", "Discard the recorded points." }
+    cancel:SetScript("OnClick", function() FF.CancelRecording() end)
+    f:SetScript("OnUpdate", function(self, elapsed)
+      self._t = (self._t or 0) + elapsed
+      if self._t >= 0.25 then
+        self._t = 0
+        if FF.recording then FF.AddRecordPoint(false) end
+      end
+    end)
+    FF.recordBar = f
+  end
+  FF.recordBar:Show()
+  FF.UpdateRecordBar()
+end
+FF.HideRecordBar = function()
+  if FF.recordBar then FF.recordBar:Hide() end
+end
+FF.UpdateRecordBar = function()
+  local f, rec = FF.recordBar, FF.recording
+  if not f or not rec then return end
+  f.text:SetText(GOLD .. "Recording route|r" .. PARCH .. " - "
+    .. rec.zone .. " - lap " .. (#rec.laps + 1) .. ", "
+    .. #rec.points .. " pts, " .. #(rec.markers or {})
+    .. " markers"
+    .. (rec._paused and " (paused: wrong zone)" or "") .. "|r")
+end
+
+-- Expanded-row buttons for custom routes (Export/Rename/Delete)
+FF.AddCustomRowButtons = function(row, farm, anchor)
+  local exportBtn = GoldButton(row, "Export", 76, 22)
+  exportBtn:SetPoint("LEFT", anchor, "RIGHT", 6, 0)
+  exportBtn._tip = { "Export route",
+    "Discord-ready route message for friends to import." }
+  exportBtn:SetScript("OnClick", function()
+    FF.ShowShareDialog("export", farm)
+  end)
+  local renameBtn = GoldButton(row, "Rename", 80, 22)
+  renameBtn:SetPoint("LEFT", exportBtn, "RIGHT", 6, 0)
+  renameBtn._tip = { "Rename / edit",
+    "Change name, kind and notes. Waypoints stay." }
+  renameBtn:SetScript("OnClick", function()
+    local route = FF.FindCustomRoute(farm.customId)
+    if route then FF.ShowRouteSaveDialog(nil, route) end
+  end)
+  local deleteBtn = GoldButton(row, "Delete", 72, 22)
+  deleteBtn:SetPoint("LEFT", renameBtn, "RIGHT", 6, 0)
+  deleteBtn._tip = { "Delete route",
+    "Remove this custom route (asks first)." }
+  deleteBtn:SetScript("OnClick", function()
+    FF.ShowConfirm("Delete custom route \"" .. farm.name
+      .. "\"? Export it first if a friend might want it.",
+      function() FF.DeleteCustomRoute(farm) end)
+  end)
+  return deleteBtn
+end
+
+-- Optional keybinds (Bindings.xml): record point / toggle record
+BINDING_HEADER_FOREVERFARM = "ForeverFarm"
+BINDING_NAME_FOREVERFARM_RECORD_POINT = "Add custom route point"
+BINDING_NAME_FOREVERFARM_RECORD_TOGGLE = "Start/stop custom route recording"
+BINDING_NAME_FOREVERFARM_RECORD_MARKER = "Add custom route marker"
+BINDING_NAME_FOREVERFARM_WAYPOINT_EDIT = "Edit active route waypoints"
+BINDING_NAME_FOREVERFARM_WAYPOINT_ADD = "Add waypoint at current position"
 
 
 ----------------------------------------------------------------------
@@ -2699,6 +7732,8 @@ local function DetailFont(fs, size)
 end
 
 local function DetailEstHeight(text, width, size)
+  local _, baseSize = FF.Appearance()
+  size = (size or 12) + math.max(-2, math.min(3, baseSize - 12))
   local plain = tostring(text or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
   local chars = math.max(18, math.floor(width / (size * 0.52)))
   local lines = 0
@@ -2717,7 +7752,7 @@ end
 -- bar when expanded, hover lift on the header strip.
 FF.StyleRow = function(row, expanded, featured)
   if row.SetBackdrop then
-    row:SetBackdrop({ bgFile = "Interface\Tooltips\UI-Tooltip-Background",
+    row:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
                       edgeFile = "Interface\Tooltips\UI-Tooltip-Border",
                       edgeSize = 12,
                       insets = { left = 3, right = 3, top = 3, bottom = 3 } })
@@ -2777,18 +7812,18 @@ local function MakeRowHeader(row, key)
   return headerBtn
 end
 
-local function NewDetail(row, key)
+local function NewDetail(row, key, startY)
   local width = (row.GetWidth and row:GetWidth()) or PanelContentWidth()
   local d = { row = row, key = key, width = width, inner = width - 20,
-              y = -34, zebra = false }
+              y = startY or -34, startY = startY or -34, zebra = false }
   function d:Section(title)
-    if self.y < -34 then self.y = self.y - 8 end
+    if self.y < self.startY then self.y = self.y - 8 end
     local band = CreateFrame("Frame", nil, self.row, "BackdropTemplate")
     if band.EnableMouse then band:EnableMouse(false) end
     band:SetSize(self.inner, 24)
     band:SetPoint("TOPLEFT", 10, self.y)
     if band.SetBackdrop then
-      band:SetBackdrop({ bgFile = "Interface\Tooltips\UI-Tooltip-Background",
+      band:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
                          edgeFile = "Interface\Tooltips\UI-Tooltip-Border",
                          edgeSize = 8,
                          insets = { left = 2, right = 2, top = 2, bottom = 2 } })
@@ -2844,7 +7879,7 @@ local function NewDetail(row, key)
       band:SetSize(self.inner, h)
       band:SetPoint("TOPLEFT", 10, self.y)
       if band.SetBackdrop then
-        band:SetBackdrop({ bgFile = "Interface\Tooltips\UI-Tooltip-Background" })
+        band:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background" })
         band:SetBackdropColor(1, 0.9, 0.6, 0.045)
       end
     end
@@ -2879,6 +7914,7 @@ local function NewDetail(row, key)
     end
     self.y = self.y - h - 1
   end
+
   -- v1.1.0 quest chain UI: prominent navigate button + chain
   -- toggle on one row under a quest entry.
   function d:QuestActions(navLabel, onNav, chainLabel, onChain)
@@ -2971,6 +8007,81 @@ local function DetailLimit(key, total, cap)
   return math.min(total, cap or 10)
 end
 
+
+-- v1.2.14 quick start: every farm action lives in a wrapping
+-- action bar pinned directly under the row header, so Start
+-- Farm / Route are visible the moment a row expands - no
+-- scrolling to the bottom of a long detail (even at max panel
+-- height the old footer could be off-screen). The detail text
+-- starts below the bar and scrolls under it in the list.
+-- Returns the bar height so the caller can offset the detail.
+FF.AddFarmActionBar = function(row, farm, width)
+  local specs = {}
+  local function Spec(text, w, onClick, tip)
+    specs[#specs + 1] = { text = text, w = w,
+                          onClick = onClick, tip = tip }
+  end
+  Spec("Start Farm", 104, function() StartFarm(farm) end)
+  if farm.kind == "open" then
+    Spec("Macro", 80, function() CreateTargetMacro(farm.name) end)
+  end
+  Spec(farm.waypoints and "Route" or "Pins", 70,
+       function() ShowPins(farm) end)
+  if farm.waypoints then
+    Spec("Edit waypoints", 118,
+      function() FF.StartWaypointEdit(farm) end,
+      { "Edit waypoints",
+        "Map edit mode: drag numbered dots, click line to add, right-click dot to delete. Save stores a refined override." })
+  end
+  if farm.custom then
+    Spec("Export", 76,
+      function() FF.ShowShareDialog("export", farm) end,
+      { "Export route",
+        "Discord-ready route message for friends to import." })
+    Spec("Rename", 80, function()
+        local route = FF.FindCustomRoute(farm.customId)
+        if route then FF.ShowRouteSaveDialog(nil, route) end
+      end,
+      { "Rename / edit",
+        "Change name, kind and notes. Waypoints stay." })
+    Spec("Delete", 72, function()
+        FF.ShowConfirm("Delete custom route \"" .. farm.name
+          .. "\"? Export it first if a friend might want it.",
+          function() FF.DeleteCustomRoute(farm) end)
+      end,
+      { "Delete route",
+        "Remove this custom route (asks first)." })
+  end
+  if farm.refinedRuns ~= nil then
+    Spec("Reset route", 104, function()
+        FF.ShowConfirm("Reset \"" .. farm.name
+          .. "\" to the original route line? Refinement ("
+          .. FF.RefinedLabel(farm) .. ") is discarded.",
+          function() FF.ResetRefinedRoute(farm) end)
+      end,
+      { "Reset to original route",
+        "Drop the learned refinement (and auto-accept) for this route." })
+  end
+  local x, y, rows = 10, -30, 1
+  local maxX = (width or PanelContentWidth()) - 10
+  for _, spec in ipairs(specs) do
+    if x > 10 and x + spec.w > maxX then
+      x = 10
+      y = y - 28
+      rows = rows + 1
+    end
+    local btn = GoldButton(row, spec.text, spec.w, 22)
+    btn:SetPoint("TOPLEFT", x, y)
+    if btn.SetFrameLevel and row.GetFrameLevel then
+      Safe(btn.SetFrameLevel, btn, (row:GetFrameLevel() or 1) + 30)
+    end
+    if spec.tip then btn._tip = spec.tip end
+    btn:SetScript("OnClick", spec.onClick)
+    x = x + spec.w + 6
+  end
+  return rows * 28 + 2
+end
+
 local function BuildRow(parent, farm, rank, y)
   local expanded = expandedName == farm.name
   local row = CreateFrame("Button", nil, parent, "BackdropTemplate")
@@ -2983,44 +8094,121 @@ local function BuildRow(parent, farm, rank, y)
   local headerBtn = MakeRowHeader(row, farm.name)
   local head = headerBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   FF.StyleText(head, 13, FF.PARCH_RGB)
-  head:SetPoint("TOPLEFT", 10, -6)
-  -- Reserve a fixed right column for the g/hr value so long titles
-  -- truncate (ellipsis) instead of running underneath it.
-  head:SetPoint("TOPRIGHT", -92, -6)
+  -- v1.2.13: favorite star owns the far-left column; rank/name
+  -- start after it (column header Name aligns at the same x).
+  head:SetPoint("TOPLEFT", 30, -6)
+  -- Reserve fixed right columns for Travel + g/hr so long titles
+  -- truncate (ellipsis) instead of running underneath them.
+  head:SetPoint("TOPRIGHT", -192, -6)
   head:SetJustifyH("LEFT")
   head:SetWordWrap(false)
   if head.SetMaxLines then Safe(head.SetMaxLines, head, 1) end
   local effValue, eff = EffectiveValue(farm)
-  if farm.waypoints then
+  local travelText = eff.travelHeavy
+    and (" · travel-heavy for " .. eff.sessionMin .. "m") or "" 
+  if farm.custom then
+    head:SetText(string.format("%s%s #%d|r %s%s|r %s· custom %s · %s · %d points%s|r",
+      GOLD, expanded and "-" or "+", rank, PARCH, farm.name, MUTED,
+      FF.CUSTOM_KINDS[farm.customKind] or farm.customKind or "route",
+      farm.zone, #(farm.waypoints or {}), travelText))
+  elseif farm.waypoints then
     local top = {}
     for i = 1, math.min(2, #(farm.counts or {})) do
       top[#top + 1] = farm.counts[i].name
     end
-    head:SetText(string.format("%s%s #%d|r %s%s|r %s· %s · %d spawns|r",
-      GOLD, expanded and "▾" or "▸", rank, PARCH, farm.name, MUTED,
-      table.concat(top, ", "), farm.nodes or 0))
+    head:SetText(string.format("%s%s #%d|r %s%s|r %s· %s · %d spawns%s|r",
+      GOLD, expanded and "-" or "+", rank, PARCH, farm.name, MUTED,
+      table.concat(top, ", "), farm.nodes or 0, travelText))
   else
     local badge = ClassBadge(farm)
-    head:SetText(string.format("%s%s #%d|r %s%s|r %s· %s · lvl %d%s|r",
-      GOLD, expanded and "▾" or "▸", rank, PARCH, farm.name, MUTED, farm.zone, farm.level or 0,
-      (badge and (" · [" .. badge .. "]") or "") ..
-      (eff.travelHeavy and (" · travel-heavy for " .. eff.sessionMin .. "m") or "")))
+    head:SetText(string.format("%s%s #%d|r %s%s|r %s· %s · lvl %d%s%s|r",
+      GOLD, expanded and "-" or "+", rank, PARCH, farm.name, MUTED, farm.zone, farm.level or 0,
+      (badge and (" · [" .. badge .. "]") or ""), travelText))
   end
+  -- v1.2.13 favorite star at the FAR LEFT of the row, before
+  -- rank/name (v1.2.4: raid-marker star texture, gold filled
+  -- when favorited, grey otherwise; own button above the header
+  -- strip so clicking never expands the row).
+  FF.AddColumnText(headerBtn,
+    FF.TravelColText(eff.travelMin, eff.travelFpUnknown), 122, 64, true)
+  local star = CreateFrame("Button", nil, row)
+  star:SetSize(22, 22)
+  star:SetPoint("TOPLEFT", 4, -2)
+  if star.SetFrameLevel and row.GetFrameLevel then
+    Safe(star.SetFrameLevel, star, (row:GetFrameLevel() or 1) + 60)
+  end
+  if star.RegisterForClicks then
+    Safe(star.RegisterForClicks, star, "AnyUp")
+  end
+  local starTex = star:CreateTexture(nil, "OVERLAY")
+  starTex:SetSize(18, 18)
+  starTex:SetPoint("CENTER")
+  starTex:SetTexture("Interface\\TargetingFrame\\UI-RaidTargetingIcon_1")
+  local function StyleStar(hover)
+    local fav = FF.IsFavorite(farm)
+    if starTex.SetDesaturated then
+      Safe(starTex.SetDesaturated, starTex, not fav)
+    end
+    if starTex.SetVertexColor then
+      if fav then starTex:SetVertexColor(1, 0.82, 0, 1)
+      elseif hover then starTex:SetVertexColor(1, 0.9, 0.5, 0.95)
+      else starTex:SetVertexColor(0.55, 0.55, 0.55, 0.75) end
+    end
+    starTex:SetSize(hover and 20 or 18, hover and 20 or 18)
+  end
+  StyleStar(false)
+  star:SetScript("OnClick", function() FF.ToggleFavorite(farm) end)
+  star:SetScript("OnEnter", function(self)
+    StyleStar(true)
+    if GameTooltip then
+      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+      GameTooltip:AddLine(FF.IsFavorite(farm)
+        and "Remove from Favorites" or "Add to Favorites")
+      GameTooltip:Show()
+    end
+  end)
+  star:SetScript("OnLeave", function()
+    StyleStar(false)
+    if GameTooltip then GameTooltip:Hide() end
+  end)
   local gph = headerBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   FF.StyleText(gph, 13, FF.GOLD_RGB, true)
-  gph:SetPoint("TOPRIGHT", -10, -6)
+  gph:SetPoint("TOPRIGHT", -40, -6)
   gph:SetWidth(78)
   gph:SetJustifyH("RIGHT")
   gph:SetWordWrap(false)
   local totalValue, stack = FarmValue(farm)
-  farm._value, farm._eff = effValue, eff
-  gph:SetText(string.format("%s%.1fg|r%s/hr|r", GOLD, effValue, MUTED))
+  farm._value, farm._effValue, farm._eff = totalValue, effValue, eff
+  -- Header = at-farm g/hr by default; with 'Include travel in
+  -- g/hr' on it shows effective incl. travel (expanded row
+  -- always labels both).
+  gph:SetText(string.format("%s%.1fg|r%s/hr|r", GOLD,
+    FF.IncludeTravelGph() and effValue or totalValue, MUTED))
+  -- v1.2.14 quick-start play button on every farm row (collapsed
+  -- or expanded): one click starts the farm without expanding
+  -- or scrolling. Own button above the header strip, like the
+  -- star, so clicking it never expands/collapses the row.
+  local play = GoldButton(row, ">", 24, 22)
+  play:SetPoint("TOPRIGHT", -6, -2)
+  if play.SetFrameLevel and row.GetFrameLevel then
+    Safe(play.SetFrameLevel, play, (row:GetFrameLevel() or 1) + 60)
+  end
+  if play.RegisterForClicks then
+    Safe(play.RegisterForClicks, play, "AnyUp")
+  end
+  play._tip = { "Quick start",
+    "Start this farm now: target macro, pins/route, navigation and session HUD. No need to expand the row." }
+  play:SetScript("OnClick", function() StartFarm(farm) end)
   local height = 26
   if expanded then
-    local d = NewDetail(row, "farm:" .. farm.name)
+    local actionH = FF.AddFarmActionBar(row, farm, PanelContentWidth())
+    local d = NewDetail(row, "farm:" .. farm.name, -34 - actionH)
     d:Section("Summary")
     if farm.note and farm.note ~= "" then
       d:Bullet(MUTED .. farm.note .. "|r")
+    end
+    if farm.slowFall then
+      d:Bullet(GOLD .. farm.slowFall .. "|r")
     end
     do
       local badge = ClassBadge(farm)
@@ -3059,8 +8247,17 @@ local function BuildRow(parent, farm, rank, y)
           GOLD, stack.paceFactor, MUTED, stack.paceNote or "class pace"))
       end
     end
-    d:Table(PARCH .. "Session " .. eff.sessionMin .. " min|r",
-      string.format("%snet ~%.1fg|r %s(%.1fg/hr eff.)|r",
+    d:Table(PARCH .. "Farm rate|r",
+      GOLD .. string.format("%.1fg/hr at farm|r", totalValue), 190)
+    d:Table(PARCH .. "Estimated travel|r",
+      (eff.travelMin or 0) > 0
+        and string.format("%s~%.0fm|r %sfastest route%s|r",
+          GOLD, eff.travelMin, MUTED,
+          eff.travelFpUnknown
+            and " (arrival FP not in known list)" or "")
+        or (PARCH .. "in zone|r"), 190)
+    d:Table(PARCH .. "Session " .. eff.sessionMin .. " min incl. travel|r",
+      string.format("%snet ~%.1fg|r %s(%.1fg/hr eff. incl. travel)|r",
         GOLD, eff.netGold, MUTED, effValue), 190)
     d:Bullet(string.format(
       "%sTravel ~%.0fm + setup %dm -> %.0fm farming%s|r",
@@ -3098,7 +8295,7 @@ local function BuildRow(parent, farm, rank, y)
       end
       d:ShowAll(#farm.drops, limit, "drops")
     end
-    if farm.waypoints then
+    if farm.waypoints and not farm.custom then
       d:Section("Node spawns")
       local counts = farm.counts or {}
       local limit = DetailLimit(d.key .. ":nodes", #counts, 10)
@@ -3117,8 +8314,44 @@ local function BuildRow(parent, farm, rank, y)
       d:Table(PARCH .. "Value per pass|r",
         GOLD .. "~" .. tostring(farm.loopVal) .. "g|r" ..
         MUTED .. " after competition haircut|r", 190)
-      d:Note(MUTED .. "Full-map, terrain-followable loop. Estimate: ~12 min node respawn, 35% competition.|r")
+      if farm.coverage then
+        d:Table(PARCH .. "Node coverage|r",
+          string.format("%s%.0f%%|r %swithin minimap tracking (~90 yd)|r",
+            GOLD, farm.coverage, MUTED), 210)
+      end
+      if farm.refinedRuns then
+        d:Table(PARCH .. "Refined route|r", GOLD
+          .. FF.RefinedLabel(farm) .. "|r", 210)
+      end
+      d:Note(MUTED .. "Coverage loop: ride the line, nodes show on minimap tracking - no need to hit waypoints exactly. Estimate: ~12 min node respawn, 35% competition. Route learning tracks your ridden path and suggests refinements on lap/Stop - nothing applies without Accept.|r")
       d:Table(PARCH .. "Fly to|r", PARCH .. (farm.fp or "?") .. "|r", 190)
+    end
+    if farm.custom then
+      d:Section("Custom route")
+      d:Table(PARCH .. "Kind|r", PARCH
+        .. (FF.CUSTOM_KINDS[farm.customKind] or farm.customKind or "?")
+        .. "|r", 190)
+      d:Table(PARCH .. "Waypoints|r", PARCH
+        .. #(farm.waypoints or {}) .. " points, ~"
+        .. tostring(farm.loopMin) .. " min loop|r", 190)
+      if farm.laps and farm.laps > 1 then
+        d:Table(PARCH .. "Recorded|r", GOLD
+          .. "optimized from " .. farm.laps .. " laps|r", 190)
+      end
+      if farm.refinedRuns then
+        d:Table(PARCH .. "Refined route|r", GOLD
+          .. FF.RefinedLabel(farm) .. "|r", 210)
+      end
+      if farm.author and farm.author ~= "" then
+        d:Table(PARCH .. "Author|r", PARCH .. farm.author .. "|r", 190)
+      end
+      for _, m in ipairs(farm.markers or {}) do
+        d:Bullet(GOLD .. FF.MarkerInstruction(m) .. "|r " .. MUTED
+          .. string.format("(%.1f, %.1f)|r", m.x or 0, m.y or 0), 11)
+      end
+      d:Note(MUTED .. "Export shares this route (markers included) "
+        .. "as a Discord-ready message; friends paste the whole "
+        .. "message into Import. Rename/Delete below.|r")
     end
     local travelLines = TravelPlanText(farm)
     if travelLines and #travelLines > 0 then
@@ -3135,6 +8368,7 @@ local function BuildRow(parent, farm, rank, y)
       d:Bullet(MUTED .. sk.hide .. " " .. sk.hideChance .. "%" ..
         (sk.extra and (" · " .. sk.extra .. " " .. sk.extraChance .. "%") or "") .. "|r", 11)
     end
+    if not farm.custom then
     d:Section("Value stack")
     d:Table(PARCH .. "Drops / cloth / vendor|r",
       GOLD .. string.format("%.1fg/hr|r", stack.drops))
@@ -3159,20 +8393,8 @@ local function BuildRow(parent, farm, rank, y)
       d:Note(MUTED .. "~" .. farm.kph ..
         " kills/hr assumed · drop chances are estimates|r")
     end
-    height = d:Finish(38)
-    local start = GoldButton(row, "Start Farm", 100, 22)
-    start:SetPoint("BOTTOMLEFT", 10, 8)
-    start:SetScript("OnClick", function() StartFarm(farm) end)
-    local anchor = start
-    if farm.kind == "open" then
-      local macro = GoldButton(row, "Macro", 80, 22)
-      macro:SetPoint("LEFT", start, "RIGHT", 6, 0)
-      macro:SetScript("OnClick", function() CreateTargetMacro(farm.name) end)
-      anchor = macro
-    end
-    local pins = GoldButton(row, farm.waypoints and "Route" or "Pins", 70, 22)
-    pins:SetPoint("LEFT", anchor, "RIGHT", 6, 0)
-    pins:SetScript("OnClick", function() ShowPins(farm) end)
+    end  -- not farm.custom (value stack)
+    height = d:Finish(12)
   end
   row:SetHeight(height)
   return row, height
@@ -3180,7 +8402,7 @@ end
 
 ----------------------------------------------------------------------
 -- v0.6.0 dungeon quest tracker. ALL dungeons with uncompleted
--- quests listed by default (the tester: at 50+ Deadmines still shows
+-- quests listed by default (tester: at 50+ Deadmines still shows
 -- if quests not done), sorted by XP still available at your level.
 -- XP scaling is Forever's observed table: full to questLevel+5,
 -- 80% at +6, 60% at +7, 50% floor at +8 or more. At level 60 XP
@@ -3423,7 +8645,7 @@ FF.RenderQuestChain = function(det, q, opts)
   local open = showAllDetails[stateKey] and true or false
   local chainLabel = nil
   if #steps > 0 then
-    chainLabel = (open and "▾" or "▸") .. " Prerequisite chain ("
+    chainLabel = (open and "-" or "+") .. " Prerequisite chain ("
       .. #remaining .. " step" .. (#remaining == 1 and "" or "s") .. ")"
   end
   det:QuestActions(navLabel, function()
@@ -3517,10 +8739,36 @@ FF.RenderQuestChain = function(det, q, opts)
 end
 
 -- Debug/testing handle (also handy in-game via /dump).
-ForeverFarmDebug = { chainSteps = FF.ChainSteps,
+ForeverFarmDebug = { getSort = FF.GetSort,
+  toggleSort = FF.ToggleSort, travelColText = FF.TravelColText,
+  chainSteps = FF.ChainSteps,
                      nextQuestStep = FF.NextQuestStep,
                      armChainNav = FF.ArmChainNav,
-                     renderQuestChain = FF.RenderQuestChain }
+                     renderQuestChain = FF.RenderQuestChain,
+                     isFavorite = FF.IsFavorite,
+                     toggleFavorite = FF.ToggleFavorite,
+                     advanceRoutePoint = FF.AdvanceRoutePoint,
+                     updateMinimapRoute = FF.UpdateMinimapRoute,
+                     startFarm = StartFarm,
+                     setNavTarget = SetNavTarget,
+                     travelPlan = TravelPlan,
+                     navDest = function() return navDest end,
+                     updateNavArrow = function() return UpdateNavArrow() end,
+                     sessionStats = SessionStats,
+                     sessionTiming = FF.SessionTiming,
+                     checkSessionArrival = FF.CheckSessionArrival,
+                     session = function() return session end,
+                     corpseRun = function() return FF.corpseRun end,
+                     syncActiveRoute = FF.SyncActiveRoute,
+                     addWaypointHere = FF.AddWaypointHere,
+                     editActiveWaypoints = FF.EditActiveWaypoints,
+                     activeRouteFarm = FF.ActiveRouteFarm,
+                     editState = function() return FF.editState end,
+                     hud = function() return hud end,
+                     onPlayerDeath = FF.OnPlayerDeath,
+                     onPlayerResurrect = FF.OnPlayerResurrect,
+                     checkCorpseState = FF.CheckCorpseState,
+                     filteredFarms = FilteredFarms }
 
 local function QuestXPAt(q, charLevel)
   local diff = charLevel - (q.questLevel or 0)
@@ -3571,17 +8819,20 @@ local function DungeonQuestRows()
     local hideDone = db and db.settings and db.settings.questHideDone
     if total > 0 and searchOk and levelOk
        and not (hideDone and remaining == 0) then
+      local tMin, tFp = TravelMinutes({ zone = d.zone })
       rows[#rows + 1] = { dungeon = d, total = total,
         remaining = remaining, xpLeft = xpLeft, goldLeft = goldLeft,
-        quests = quests, charLevel = charLevel }
+        quests = quests, charLevel = charLevel,
+        travelMin = tMin, travelFpUnknown = tFp }
     end
   end
-  table.sort(rows, function(a, b)
-    local av = a.charLevel >= 60 and a.goldLeft or a.xpLeft
-    local bv = b.charLevel >= 60 and b.goldLeft or b.xpLeft
-    if av ~= bv then return av > bv end
-    return a.dungeon.minLevel < b.dungeon.minLevel
-  end)
+  local qSort = FF.GetSort("quests")
+  FF.SortBy(rows, qSort, function(r)
+    if qSort.key == "name" then return r.dungeon.name:lower() end
+    if qSort.key == "level" then return r.dungeon.minLevel or 0 end
+    if qSort.key == "travel" then return r.travelMin or 0 end
+    return r.charLevel >= 60 and r.goldLeft or r.xpLeft
+  end, function(r) return r.dungeon.name:lower() end)
   return rows
 end
 
@@ -3596,13 +8847,18 @@ local function BuildQuestRow(parent, rowData, rank, y)
   local head = headerBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   FF.StyleText(head, 13, FF.PARCH_RGB)
   head:SetPoint("TOPLEFT", 10, -6)
-  head:SetPoint("TOPRIGHT", -112, -6)
+  head:SetPoint("TOPRIGHT", -240, -6)
   head:SetJustifyH("LEFT")
   head:SetWordWrap(false)
   if head.SetMaxLines then Safe(head.SetMaxLines, head, 1) end
-  head:SetText(string.format("%s%s #%d|r %s%s|r %s· lvl %d-%d · %d/%d quests left|r",
-    GOLD, expanded and "▾" or "▸", rank, PARCH, d.name, MUTED,
-    d.minLevel, d.maxLevel, rowData.remaining, rowData.total))
+  FF.AddColumnText(headerBtn,
+    FF.TravelColText(rowData.travelMin, rowData.travelFpUnknown),
+    112, 64, true)
+  FF.AddColumnText(headerBtn,
+    string.format("%d-%d", d.minLevel, d.maxLevel), 182, 52, true)
+  head:SetText(string.format("%s%s #%d|r %s%s|r %s· %d/%d quests left|r",
+    GOLD, expanded and "-" or "+", rank, PARCH, d.name, MUTED,
+    rowData.remaining, rowData.total))
   local val = headerBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   FF.StyleText(val, 13, FF.GOLD_RGB, true)
   val:SetPoint("TOPRIGHT", -10, -6)
@@ -3677,6 +8933,169 @@ local function BuildQuestRow(parent, rowData, rank, y)
   end
   row:SetHeight(height)
   return row, height
+end
+
+
+----------------------------------------------------------------------
+-- v1.2.0-dev Dungeons > Gold: estimated gold per full-clear run =
+-- coin + trash vendor + expected BoEs (AH) + disenchant value.
+-- Party size selector: loot split per person, clear-time scaling,
+-- 5 runs/hour instance cap, solo feasibility at your level.
+-- BoE/DE reprice from active scan via representative items;
+-- disenchant counted only with Enchanting, else shown as potential.
+-- All figures are modeled estimates (ForeverFarmDungeonGold).
+----------------------------------------------------------------------
+FF.DungeonGoldRows = function()
+  local rows = {}
+  local party = (db and db.settings and db.settings.dungeonPartySize) or 1
+  party = math.max(1, math.min(5, party))
+  local charLevel = Safe(UnitLevel, "player") or
+    (db and db.character and db.character.level) or 60
+  local hasEnchanting = KnowsProfession("Enchanting")
+  local prices = AHPriceByName()
+  local timeFactor = { 1, 0.72, 0.58, 0.50, 0.44 }
+  local goldByName, questByName = {}, {}
+  for _, g in ipairs(ForeverFarmDungeonGold or {}) do goldByName[g.name] = g end
+  for _, d in ipairs(ForeverFarmDungeonQuests or {}) do questByName[d.name] = d end
+  for name, g in pairs(goldByName) do
+    local d = questByName[name] or { name = name, minLevel = 0,
+      maxLevel = 60, zone = "?", x = 50, y = 50 }
+    local searchOk = searchText == "" or
+      name:lower():find(searchText, 1, true) or
+      (d.zone or ""):lower():find(searchText, 1, true)
+    if searchOk then
+      -- BoE value: scan-priced representative items where available,
+      -- else expected count x bundled average. After 5% AH cut.
+      local boe, boePriced = 0, false
+      for _, it in ipairs(g.boeItems or {}) do
+        local unit = prices[it[1]]
+        if unit then boe = boe + unit * 0.95 * it[2]; boePriced = true end
+      end
+      if not boePriced then boe = (g.boeQty or 0) * (g.boeAvg or 0) * 0.95 end
+      -- Disenchant value: scan-priced mats where available.
+      local de, dePriced = 0, false
+      for _, it in ipairs(g.deItems or {}) do
+        local unit = prices[it[1]]
+        if unit then de = de + unit * 0.95 * it[2]; dePriced = true end
+      end
+      if not dePriced then de = (g.deQty or 0) * (g.deAvg or 0) * 0.95 end
+      local coin, trash = g.coin or 0, g.trash or 0
+      local total = coin + trash + boe + (hasEnchanting and de or 0)
+      local clearMin = (g.clearMin or 30) * (timeFactor[party] or 1)
+      -- Below the dungeon's level range a "clear" is a group run at
+      -- level: slower, and solo is not feasible.
+      local atLevel = charLevel < (d.maxLevel or 60) + 5
+      if atLevel and party == 1 then clearMin = clearMin * 2 end
+      local runsPerHour = math.min(5, 60 / math.max(clearMin, 1))
+      local perPerson = total / party
+      local feasibility
+      if party >= 4 then feasibility = "group clear"
+      elseif charLevel >= (d.maxLevel or 60) + 10 then
+        feasibility = g.solo == "full" and "solo full clear at your level"
+          or g.solo == "partial" and "solo partial (trash/early bosses)"
+          or "bring a group for a full clear"
+        if party > 1 then feasibility = feasibility .. "; easy with " .. party end
+      elseif charLevel >= (d.minLevel or 0) then
+        feasibility = party == 1 and "at level: solo not advised"
+          or "at level: group run"
+      else
+        feasibility = "above your level"
+      end
+      rows[#rows + 1] = {
+        dungeon = d, gold = g, party = party, charLevel = charLevel,
+        coin = coin, trash = trash, boe = boe, de = de,
+        boePriced = boePriced, dePriced = dePriced,
+        hasEnchanting = hasEnchanting, total = total,
+        perPerson = perPerson, clearMin = clearMin,
+        runsPerHour = runsPerHour,
+        gph = perPerson / 10000 * runsPerHour,
+        feasibility = feasibility,
+        travelMin = select(1, TravelMinutes({ zone = d.zone })),
+        travelFpUnknown = select(2, TravelMinutes({ zone = d.zone })),
+      }
+    end
+  end
+  local gSort = FF.GetSort("dunggold")
+  FF.SortBy(rows, gSort, function(r)
+    if gSort.key == "name" then return r.dungeon.name:lower() end
+    if gSort.key == "travel" then return r.travelMin or 0 end
+    return r.gph or 0
+  end, function(r) return r.dungeon.name:lower() end)
+  return rows
+end
+
+FF.BuildDungeonGoldRow = function(parent, rowData, rank, y)
+  local d, g = rowData.dungeon, rowData.gold
+  local expanded = expandedName == ("dunggold:" .. d.name)
+  local row = CreateFrame("Button", nil, parent, "BackdropTemplate")
+  row:SetSize(PanelContentWidth(), 26)
+  row:SetPoint("TOPLEFT", 0, y)
+  FF.StyleRow(row, expanded)
+  local headerBtn = MakeRowHeader(row, "dunggold:" .. d.name)
+  local head = headerBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  FF.StyleText(head, 13, FF.PARCH_RGB)
+  head:SetPoint("TOPLEFT", 10, -6)
+  head:SetPoint("TOPRIGHT", -182, -6)
+  head:SetJustifyH("LEFT"); head:SetWordWrap(false)
+  FF.AddColumnText(headerBtn,
+    FF.TravelColText(rowData.travelMin, rowData.travelFpUnknown),
+    112, 64, true)
+  if head.SetMaxLines then Safe(head.SetMaxLines, head, 1) end
+  head:SetText(string.format("%s%s #%d|r %s%s|r %s· lvl %d-%d · %s|r",
+    GOLD, expanded and "-" or "+", rank, PARCH, d.name, MUTED,
+    d.minLevel or 0, d.maxLevel or 0, d.zone or ""))
+  local val = headerBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  FF.StyleText(val, 13, FF.GOLD_RGB, true)
+  val:SetPoint("TOPRIGHT", -10, -6)
+  val:SetWidth(98); val:SetJustifyH("RIGHT"); val:SetWordWrap(false)
+  val:SetText(string.format("%s%.1fg|r%s/hr pp|r", GOLD, rowData.gph, MUTED))
+  local height = 26
+  if expanded then
+    local det = NewDetail(row, "dunggold:" .. d.name)
+    det:Section("Estimated per run (full clear)")
+    det:Table(PARCH .. "Coin from mobs|r " .. MUTED ..
+      "(~" .. (g.mobs or 0) .. " mobs)|r", GOLD .. Money(rowData.coin) .. "|r", 130)
+    det:Table(PARCH .. "Trash loot (vendor)|r",
+      GOLD .. Money(rowData.trash) .. "|r", 130)
+    det:Table(PARCH .. "BoEs on AH|r " .. MUTED .. "(expected, after cut" ..
+      (rowData.boePriced and ", scan-priced" or ", modeled avg") .. ")|r",
+      GOLD .. Money(rowData.boe) .. "|r", 130)
+    if rowData.hasEnchanting then
+      det:Table(PARCH .. "Disenchant|r " .. MUTED .. "(after cut" ..
+        (rowData.dePriced and ", scan-priced" or ", modeled avg") .. ")|r",
+        GOLD .. Money(rowData.de) .. "|r", 130)
+    else
+      det:Table(MUTED .. "Disenchant potential (needs Enchanting)|r",
+        MUTED .. Money(rowData.de) .. "|r", 130)
+    end
+    det:Table(GOLD .. "Total per run|r",
+      GOLD .. Money(rowData.total) .. "|r", 130)
+    det:Section("Party of " .. rowData.party)
+    det:Table(PARCH .. "Per person per run|r",
+      GOLD .. Money(rowData.perPerson) .. "|r", 130)
+    det:Table(PARCH .. "Clear time (est.)|r",
+      string.format("%s~%.0f min|r %s· %.1f runs/hr (cap 5)|r",
+        GOLD, rowData.clearMin, MUTED, rowData.runsPerHour), 190)
+    det:Table(GOLD .. "Per person|r",
+      GOLD .. string.format("%.1fg/hr|r", rowData.gph), 130)
+    det:Bullet(PARCH .. rowData.feasibility .. "|r")
+    det:Note(MUTED .. "Modeled estimates: trash/coin/BoE/DE yields are " ..
+      "Classic-bracket averages, not measured Forever data. Actual " ..
+      "depends on clear speed, drops and AH sell-through.|r")
+    height = det:Finish(38)
+    local pins = GoldButton(row, "Entrance pins", 110, 22)
+    pins:SetPoint("BOTTOMLEFT", 10, 8)
+    pins:SetScript("OnClick", function()
+      ShowPins({ name = d.name .. " entrance", zone = d.zone,
+                 kind = "dungeon", coords = { { d.x, d.y } } })
+    end)
+  end
+  row:SetHeight(height)
+  return row, height
+end
+
+if ForeverFarmDebug then
+  ForeverFarmDebug.dungeonGoldRows = FF.DungeonGoldRows
 end
 
 ----------------------------------------------------------------------
@@ -4252,12 +9671,22 @@ local function GetRecipeRows()
   end
   -- Ranking within the selected source: profit x frequency first,
   -- unknown-profit rows below by skill required (high first).
-  table.sort(rows, function(a, b)
-    local ap, bp = a.profit ~= nil, b.profit ~= nil
-    if ap ~= bp then return ap end
-    if a.score ~= b.score then return a.score > b.score end
-    return a.rec.skill > b.rec.skill
-  end)
+  local pSort = FF.GetSort("profs")
+  if pSort.key == "profit" and pSort.dir < 0 then
+    -- default: profit x frequency score, unknown-profit last
+    table.sort(rows, function(a, b)
+      local ap, bp = a.profit ~= nil, b.profit ~= nil
+      if ap ~= bp then return ap end
+      if a.score ~= b.score then return a.score > b.score end
+      return a.rec.skill > b.rec.skill
+    end)
+  else
+    FF.SortBy(rows, pSort, function(r)
+      if pSort.key == "name" then return r.rec.name:lower() end
+      if pSort.key == "freq" then return r.freq or -1 end
+      return r.profit or -1e18
+    end, function(r) return r.rec.name:lower() end)
+  end
   return rows
 end
 local BuyRecipeRows = GetRecipeRows  -- legacy name
@@ -4372,8 +9801,12 @@ local function CraftWithMatsRows()
       end
     end
   end
-  table.sort(rows, function(a, b)
-    return (a.profit or -1e18) > (b.profit or -1e18) end)
+  local cSort = FF.GetSort("profs")
+  FF.SortBy(rows, cSort, function(r)
+    if cSort.key == "name" then return r.rec.name:lower() end
+    if cSort.key == "freq" then return r.freq or -1 end
+    return r.profit or -1e18
+  end, function(r) return r.rec.name:lower() end)
   return rows
 end
 
@@ -4389,10 +9822,12 @@ local function BuildProfRow(parent, rowData, rank, y)
   local head = headerBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   FF.StyleText(head, 13, FF.PARCH_RGB)
   head:SetPoint("TOPLEFT", 10, -6)
-  head:SetPoint("TOPRIGHT", -112, -6)
+  head:SetPoint("TOPRIGHT", -182, -6)
   head:SetJustifyH("LEFT")
   head:SetWordWrap(false)
   if head.SetMaxLines then Safe(head.SetMaxLines, head, 1) end
+  FF.AddColumnText(headerBtn,
+    rowData.freq and tostring(rowData.freq) or "?", 112, 64, true)
   local sub
   if profView == "buy" then
     local headline = HeadlineSource(rowData)
@@ -4403,19 +9838,17 @@ local function BuildProfRow(parent, rowData, rank, y)
                  and (", pays back in " .. rowData.payback .. " crafts")
                  or ""))
         or "AH schematic (scan AH for price)")
-    sub = string.format("%s · skill %d%s · %s listed · %s",
+    sub = string.format("%s · skill %d%s · %s",
       rec.prof, rec.skill,
       rowData.skillGap and (" (+" .. rowData.skillGap .. " to learn)") or "",
-      rowData.freq and tostring(rowData.freq) or "?",
       acq)
   else
-    sub = string.format("%s · %s x%d · %s listed",
+    sub = string.format("%s · %s x%d",
       rowData.verdict, ItemName(rec.product),
-      rec.qty * rowData.capCrafts,
-      rowData.freq and tostring(rowData.freq) or "?")
+      rec.qty * rowData.capCrafts)
   end
   head:SetText(string.format("%s%s #%d|r %s%s|r %s· %s|r",
-    GOLD, expanded and "▾" or "▸", rank, PARCH, rec.name, MUTED, sub))
+    GOLD, expanded and "-" or "+", rank, PARCH, rec.name, MUTED, sub))
   local val = headerBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   FF.StyleText(val, 13, FF.GOLD_RGB, true)
   val:SetPoint("TOPRIGHT", -10, -6)
@@ -4673,14 +10106,24 @@ local function RepRows()
         bestRepHr = bestRepHr, charLevel = charLevel }
     end
   end
-  local sortMode = (db.settings and db.settings.repSort) or "closest"
+  local rSort = FF.GetSort("reps")
   table.sort(rows, function(a, b)
-    if a.fac.featured ~= b.fac.featured then return a.fac.featured end
-    if sortMode == "name" then return a.fac.name < b.fac.name end
-    local av = a.remaining or 999999
-    local bv = b.remaining or 999999
-    if av ~= bv then return av < bv end
-    return a.fac.name < b.fac.name
+    -- featured faction pinned only in the default rep-left view;
+    -- an explicit Name sort is purely alphabetical
+    if rSort.key == "rep" and a.fac.featured ~= b.fac.featured then
+      return a.fac.featured
+    end
+    local av, bv
+    if rSort.key == "name" then
+      av, bv = a.fac.name:lower(), b.fac.name:lower()
+    else
+      av, bv = a.remaining or 999999, b.remaining or 999999
+    end
+    if av ~= bv then
+      if rSort.dir >= 0 then return av < bv end
+      return av > bv
+    end
+    return a.fac.name:lower() < b.fac.name:lower()
   end)
   return rows
 end
@@ -4731,8 +10174,8 @@ local function BuildRepRow(parent, rowData, rank, y)
   head:SetWordWrap(false)
   if head.SetMaxLines then Safe(head.SetMaxLines, head, 1) end
   head:SetText(string.format("%s%s #%d|r %s%s%s|r %s· %s|r",
-    GOLD, expanded and "▾" or "▸", rank, PARCH, fac.name,
-    fac.featured and " ★" or "", MUTED, standingText))
+    GOLD, expanded and "-" or "+", rank, PARCH, fac.name,
+    fac.featured and " (featured)" or "", MUTED, standingText))
   local val = headerBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   FF.StyleText(val, 13, FF.GOLD_RGB, true)
   val:SetPoint("TOPRIGHT", -10, -6)
@@ -4939,6 +10382,12 @@ local function SettingCheck(parent, x, y, key, label)
     if key == "skinning" or key == "stackNodes"
        or key == "showOtherClasses" or key == "questMyLevel"
        or key == "questHideDone" then RefreshPanel() end
+    if key == "includeTravelGph" then
+      RefreshPanel(); UpdateHUD()
+    end
+    if key == "navFacingTint" and FF.ApplyNavArrowStyle then
+      FF.ApplyNavArrowStyle()
+    end
     if (key == "navArrow" or key == "useTomTom")
        and navDest and navDest.farm then SetNavTarget(navDest.farm) end
     if panel and panel.fixedChecks then
@@ -4973,7 +10422,7 @@ local function SettingsTextBlock(parent, y, title, lines)
   local h = 30 + #lines * 17
   if body.GetStringHeight then
     local sh = Safe(body.GetStringHeight, body)
-    if sh and sh + 30 > h then h = sh + 30 end
+    if type(sh) == "number" and sh + 30 > h then h = sh + 30 end
   end
   row:SetHeight(h)
   return row, h
@@ -5005,6 +10454,198 @@ local function BuildSettingsRows(child)
     MUTED .. "Hearth: " .. (c.bindLocation or "unknown") ..
       " · scan: /ffarm scan|r",
   }
+  -- v1.2.20 route line appearance: color presets + custom color
+  -- wheel, thickness and opacity sliders, live preview swatch/line.
+  -- Applies to world map, minimap, dots, arrows, preview/edit.
+  local routeRow = CreateFrame("Frame", nil, child)
+  routeRow:SetSize(PanelContentWidth(), 178)
+  routeRow:SetPoint("TOPLEFT", 0, y)
+  local routeHead = routeRow:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  DetailFont(routeHead, 13)
+  routeHead:SetPoint("TOPLEFT", 10, -4)
+  routeHead:SetText(GOLD .. "Route line|r")
+  local routeSeg
+  local customBtn = GoldButton(routeRow, "Custom color...", 132, 24)
+  customBtn:SetPoint("TOPLEFT", 10, -58)
+  customBtn._tip = { "Custom color",
+    "Open the color wheel and pick any route line color. "
+    .. "Cancel restores the previous color." }
+  -- Preview: outline + core line at the chosen thickness/opacity,
+  -- with a swatch dot and hex readout.
+  local preview = CreateFrame("Frame", nil, routeRow)
+  preview:SetSize(170, 24)
+  preview:SetPoint("TOPLEFT", 154, -58)
+  local previewOutline = preview:CreateTexture(nil, "BACKGROUND")
+  previewOutline:SetTexture("Interface\\Buttons\\WHITE8X8")
+  previewOutline:SetPoint("LEFT", 0, 0)
+  local previewLine = preview:CreateTexture(nil, "ARTWORK")
+  previewLine:SetTexture("Interface\\Buttons\\WHITE8X8")
+  previewLine:SetPoint("LEFT", 0, 0)
+  local previewDot = preview:CreateTexture(nil, "OVERLAY")
+  previewDot:SetTexture(DOT_TEX)
+  previewDot:SetPoint("CENTER", preview, "CENTER", 0, 0)
+  local hexLbl = routeRow:CreateFontString(nil, "OVERLAY",
+                                            "GameFontNormal")
+  DetailFont(hexLbl, 12)
+  hexLbl:SetPoint("TOPLEFT", 334, -63)
+  local thickLbl = routeRow:CreateFontString(nil, "OVERLAY",
+                                              "GameFontNormal")
+  DetailFont(thickLbl, 12)
+  thickLbl:SetPoint("TOPLEFT", 10, -96)
+  local opacityLbl = routeRow:CreateFontString(nil, "OVERLAY",
+                                                "GameFontNormal")
+  DetailFont(opacityLbl, 12)
+  opacityLbl:SetPoint("TOPLEFT", 10, -126)
+  local routeNote = routeRow:CreateFontString(nil, "OVERLAY",
+                                               "GameFontNormal")
+  DetailFont(routeNote, 11)
+  routeNote:SetPoint("TOPLEFT", 10, -154)
+  routeNote:SetText(MUTED
+    .. "Applies live: world map, minimap, waypoint dots, "
+    .. "direction arrows, preview/edit lines.|r")
+  local function updateRoutePreview()
+    local core, outline, thick, opacity = FF.RouteStyle()
+    previewOutline:SetSize(170, thick + 2.5)
+    previewOutline:SetVertexColor(outline[1], outline[2],
+                                  outline[3], opacity * 0.95)
+    previewLine:SetSize(170, thick)
+    previewLine:SetVertexColor(core[1], core[2], core[3], opacity)
+    local dotSize = 8 + thick
+    previewDot:SetSize(dotSize, dotSize)
+    previewDot:SetVertexColor(core[1], core[2], core[3],
+                              math.min(1, opacity + 0.02))
+    hexLbl:SetText(PARCH .. string.format(
+      "#%02X%02X%02X%s", math.floor(core[1] * 255 + 0.5),
+      math.floor(core[2] * 255 + 0.5),
+      math.floor(core[3] * 255 + 0.5),
+      db.settings.routeColor == "custom" and " custom" or "")
+      .. "|r")
+    thickLbl:SetText(PARCH .. "Thickness "
+      .. string.format("%.1f", thick) .. "px|r")
+    opacityLbl:SetText(PARCH .. "Opacity "
+      .. math.floor(opacity * 100 + 0.5) .. "%|r")
+    if routeSeg and routeSeg.Update then routeSeg.Update() end
+    local fs = customBtn.GetFontString
+      and Safe(customBtn.GetFontString, customBtn)
+    if fs then
+      FF.StyleText(fs, 12,
+        db.settings.routeColor == "custom"
+          and FF.GOLD_RGB or FF.PARCH_RGB)
+    end
+    if customBtn.SetAlpha then
+      customBtn:SetAlpha(
+        db.settings.routeColor == "custom" and 1 or 0.85)
+    end
+  end
+  FF._routePreviewUpdate = updateRoutePreview
+  routeSeg = FF.MakeSegmented(routeRow, 10, -28, {
+    { value = "white", label = "White" },
+    { value = "zygor", label = "Zygor" },
+    { value = "green", label = "Green" },
+    { value = "gold", label = "Gold" },
+    { value = "cyan", label = "Cyan" },
+    { value = "magenta", label = "Magenta" },
+  }, function()
+    return (db.settings and db.settings.routeColor) or "white"
+  end, function(v)
+    db.settings.routeColor = v
+    db.settings.routeColorChosen = true
+    FF.ApplyRouteStyle()
+  end, 80)
+  customBtn:SetScript("OnClick", function()
+    FF.OpenRouteColorPicker()
+  end)
+  local routeBuilding = true
+  local thickSlider = CreateFrame("Slider", nil, routeRow,
+    "OptionsSliderTemplate")
+  thickSlider:SetPoint("TOPLEFT", 130, -92)
+  thickSlider:SetSize(220, 16)
+  thickSlider:SetMinMaxValues(1, 8)
+  thickSlider:SetValueStep(0.5)
+  if thickSlider.SetObeyStepOnDrag then
+    thickSlider:SetObeyStepOnDrag(true)
+  end
+  thickSlider:SetValue(db.settings.routeThickness or 3.2)
+  thickSlider:SetScript("OnValueChanged", function(self, v)
+    db.settings.routeThickness =
+      FF.ClampRouteValue(v, 1, 8, 3.2)
+    if not routeBuilding then FF.ApplyRouteStyle() end
+  end)
+  local opacitySlider = CreateFrame("Slider", nil, routeRow,
+    "OptionsSliderTemplate")
+  opacitySlider:SetPoint("TOPLEFT", 130, -122)
+  opacitySlider:SetSize(220, 16)
+  opacitySlider:SetMinMaxValues(10, 100)
+  opacitySlider:SetValueStep(5)
+  if opacitySlider.SetObeyStepOnDrag then
+    opacitySlider:SetObeyStepOnDrag(true)
+  end
+  opacitySlider:SetValue(
+    math.floor((db.settings.routeOpacity or 0.95) * 100 + 0.5))
+  opacitySlider:SetScript("OnValueChanged", function(self, v)
+    db.settings.routeOpacity =
+      FF.ClampRouteValue((tonumber(v) or 95) / 100, 0.1, 1, 0.95)
+    if not routeBuilding then FF.ApplyRouteStyle() end
+  end)
+  routeBuilding = false
+  updateRoutePreview()
+  rows[#rows + 1] = routeRow; y = y - 184
+
+  -- v1.2.12 HUD display: font family/size/color + separate scale.
+  -- Resizing the HUD frame never changes font size.
+  local hudRow = CreateFrame("Frame", nil, child)
+  hudRow:SetSize(PanelContentWidth(), 150)
+  hudRow:SetPoint("TOPLEFT", 0, y)
+  local hudHead = hudRow:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  DetailFont(hudHead, 13)
+  hudHead:SetPoint("TOPLEFT", 10, -4)
+  hudHead:SetText(GOLD .. "Appearance - panel + HUD font|r")
+  FF.MakeSegmented(hudRow, 10, -28, {
+    { value = "friz", label = "Friz Quadrata" },
+    { value = "arial", label = "Arial Narrow" },
+    { value = "morpheus", label = "Morpheus" },
+    { value = "skurri", label = "Skurri" },
+  }, function() return db.settings.hudFont or "friz" end,
+  function(v) db.settings.hudFont = v; FF.ApplyHudStyle(); UpdateHUD(); RefreshPanel() end, 104)
+  local sizeLbl = hudRow:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  DetailFont(sizeLbl, 12)
+  sizeLbl:SetPoint("TOPLEFT", 10, -62)
+  local function sizeText()
+    sizeLbl:SetText(PARCH .. "Font size " ..
+      (db.settings.hudFontSize or 12) .. "|r")
+  end
+  sizeText()
+  local slider = CreateFrame("Slider", nil, hudRow,
+    "OptionsSliderTemplate")
+  slider:SetPoint("TOPLEFT", 110, -58)
+  slider:SetSize(220, 16)
+  slider:SetMinMaxValues(10, 18)
+  slider:SetValueStep(1)
+  if slider.SetObeyStepOnDrag then slider:SetObeyStepOnDrag(true) end
+  slider:SetValue(db.settings.hudFontSize or 12)
+  slider:SetScript("OnValueChanged", function(self, v)
+    db.settings.hudFontSize = math.floor(v + 0.5)
+    sizeText(); FF.ApplyHudStyle(); UpdateHUD(); RefreshPanel()
+  end)
+  FF.MakeSegmented(hudRow, 10, -88, {
+    { value = "parchment", label = "Parchment" },
+    { value = "gold", label = "Gold" },
+    { value = "white", label = "White" },
+    { value = "cyan", label = "Cyan" },
+    { value = "green", label = "Green" },
+  }, function() return db.settings.hudTextColor or "parchment" end,
+  function(v)
+    db.settings.hudTextColor = v; FF.ApplyHudStyle(); UpdateHUD(); RefreshPanel()
+  end, 86)
+  FF.MakeSegmented(hudRow, 10, -118, {
+    { value = 0.85, label = "Scale 85%" },
+    { value = 1, label = "Scale 100%" },
+    { value = 1.15, label = "Scale 115%" },
+    { value = 1.3, label = "Scale 130%" },
+  }, function() return db.settings.hudScale or 1 end,
+  function(v) db.settings.hudScale = v; FF.ApplyHudStyle() end, 104)
+  rows[#rows + 1] = hudRow; y = y - 156
+
   local r, h = SettingsTextBlock(child, y, "Character", charLines)
   rows[#rows + 1] = r; y = y - h - 6
 
@@ -5013,11 +10654,15 @@ local function BuildSettingsRows(child)
       { "marker", "Skull marker" }, { "pet", "Pet attack" },
       { "mark", "Hunter's Mark" }, { "skinning", "Skinning value" },
       { "stackNodes", "Stack nodes" },
+      { "includeTravelGph", "Include travel in g/hr" },
       { "showOtherClasses", "Other classes" } } },
     { "Map & navigation", {
       { "pins", "Map pins" }, { "routeNodes", "Node dots" },
       { "navArrow", "Nav arrow" }, { "useTomTom", "Use TomTom" },
-      { "navLock", "Lock arrow" } } },
+      { "navLock", "Lock arrow" }, { "minimapRoute", "Minimap route" },
+      { "navFacingTint", "Facing tint" },
+      { "routeLearning", "Route learning" },
+      { "recordSmooth", "Smooth custom routes" } } },
     { "Session & display", {
       { "hudSessionOnly", "HUD only in session" },
       { "combatLog", "Combat log" },
@@ -5041,6 +10686,94 @@ local function BuildSettingsRows(child)
     rows[#rows + 1] = row; y = y - gh - 6
   end
 
+  -- v1.2.17 Data: persistence lives in account SavedVariables,
+  -- so folder-replacement updates keep everything; export/import
+  -- + backup/restore + resets for moving or recovering data.
+  local dataRow = CreateFrame("Frame", nil, child)
+  dataRow:SetSize(PanelContentWidth(), 150)
+  dataRow:SetPoint("TOPLEFT", 0, y)
+  local dataHead = dataRow:CreateFontString(nil, "OVERLAY",
+                                            "GameFontNormal")
+  DetailFont(dataHead, 13)
+  dataHead:SetPoint("TOPLEFT", 10, -4)
+  dataHead:SetText(GOLD .. "Data - saved on your account|r")
+  local nRoutes, nFav, nRefined = FF.DataCounts(db)
+  local dataInfo = dataRow:CreateFontString(nil, "OVERLAY",
+                                            "GameFontHighlight")
+  DetailFont(dataInfo, 11)
+  dataInfo:SetPoint("TOPLEFT", 10, -26)
+  dataInfo:SetPoint("TOPRIGHT", -10, -26)
+  dataInfo:SetJustifyH("LEFT"); dataInfo:SetWordWrap(true)
+  dataInfo:SetText(MUTED .. nRoutes .. " custom route(s), "
+    .. nFav .. " favorite(s), " .. nRefined
+    .. " refined route(s), " .. #((db and db.sessions) or {})
+    .. " session(s). Stored in account SavedVariables "
+    .. "(WTF), not the addon folder - replacing the folder to "
+    .. "update keeps all of it. Export a backup string before "
+    .. "big changes.|r")
+  local function dataBtn(label, x, yy, w, tip, fn)
+    local b = GoldButton(dataRow, label, w, 24)
+    b:SetPoint("TOPLEFT", x, yy)
+    b._tip = tip
+    b:SetScript("OnClick", fn)
+    return b
+  end
+  dataBtn("Export data", 10, -62, 110,
+    { "Export all data",
+      "Copyable FFDATA1 string: custom routes + favorites + settings + refined routes. Save it in a text file/Discord." },
+    function() FF.ShowShareDialog("dataExport") end)
+  dataBtn("Import data", 128, -62, 110,
+    { "Import data",
+      "Paste an FFDATA1 string to restore. Current data is backed up first." },
+    function() FF.ShowShareDialog("dataImport") end)
+  dataBtn("Restore backup", 246, -62, 130,
+    { "Restore backup",
+      "Undo the last migration/import/reset from the automatic backup copy." },
+    function()
+      if not (db.backup and db.backup.data) then
+        Print("No backup saved yet.")
+        return
+      end
+      FF.ShowConfirm("Restore the automatic backup ("
+        .. tostring(db.backup.reason) .. ")? This replaces "
+        .. "current custom routes, favorites, settings and "
+        .. "refined routes.",
+        function() FF.RestoreBackup() end)
+    end)
+  dataBtn("Reset settings", 10, -94, 120,
+    { "Reset settings", "Defaults again. Backup kept." },
+    function()
+      FF.ShowConfirm("Reset all settings to defaults? "
+        .. "Custom routes/favorites are kept; a backup is saved.",
+        function() FF.ResetData("settings") end)
+    end)
+  dataBtn("Clear favorites", 138, -94, 124,
+    { "Clear favorites + refined",
+      "Unstar everything and drop refined-route overrides. Backup kept." },
+    function()
+      FF.ShowConfirm("Clear favorites and refined routes? "
+        .. "A backup is saved first.",
+        function() FF.ResetData("favorites") end)
+    end)
+  dataBtn("Delete custom", 270, -94, 116,
+    { "Delete custom routes",
+      "Remove every recorded/imported route. Backup kept - export first if unsure." },
+    function()
+      FF.ShowConfirm("Delete all " .. nRoutes
+        .. " custom route(s)? A backup is saved first, and "
+        .. "Export data gives you a copy to keep.",
+        function() FF.ResetData("custom") end)
+    end)
+  dataBtn("Factory reset", 394, -94, 110,
+    { "Factory reset",
+      "Settings, favorites, refined + custom routes and sessions. Backup kept." },
+    function()
+      FF.ShowConfirm("Factory reset ALL ForeverFarm data? "
+        .. "A backup is saved first (Restore backup undoes it).",
+        function() FF.ResetData("all") end)
+    end)
+  rows[#rows + 1] = dataRow; y = y - 156
+
   local priceLines = {}
   if ForeverFarmPrices and ForeverFarmPrices.Label then
     priceLines[#priceLines + 1] = PARCH .. ForeverFarmPrices.Label() .. "|r"
@@ -5057,17 +10790,23 @@ local function BuildSettingsRows(child)
   r, h = SettingsTextBlock(child, y, "Prices & data", priceLines)
   rows[#rows + 1] = r; y = y - h - 6
 
-  local version = "1.1.0"
+  local version = "1.2.21"
   if GetAddOnMetadata then
     version = Safe(GetAddOnMetadata, ADDON, "Version") or version
   end
   local helpLines = {
     MUTED .. "/ffarm|r" .. PARCH .. " panel (last tab) · " ..
-      MUTED .. "/ffarm farms|quests|reps|profs|settings|r" ..
+      MUTED .. "/ffarm farms|favorites|dungeons|reps|profs|settings|r" ..
       PARCH .. " open tab|r",
     MUTED .. "/ffarm scan|r" .. PARCH .. " re-read character · " ..
       MUTED .. "/ffarm macro <mob>|r" .. PARCH .. " target macro|r",
-    MUTED .. "/ffarm start|stop|status|r" .. PARCH ..
+    MUTED .. "/ffarm record start|point|marker|stop|r" .. PARCH ..
+      " record custom route (multi-lap optimizes) · " .. MUTED .. "/ffarm import|r" ..
+      PARCH .. " paste a friend's route string|r",
+    MUTED .. "/ffarm waypoint edit|add|r" .. PARCH ..
+      " edit active route on map / add waypoint at your feet · " ..
+      MUTED .. "/ffarm free|r" .. PARCH .. " free-roam session (no farm/route/nav) · " ..
+      MUTED .. "/ffarm start|stop|status|r" .. PARCH ..
       " session · " .. MUTED .. "/ffarm clear|r" .. PARCH ..
       " clear map pins/route|r",
     MUTED .. "/ffarm pins [off|force|debug|size]|r" .. PARCH ..
@@ -5075,6 +10814,8 @@ local function BuildSettingsRows(child)
     MUTED .. "/ffarm minimap [show|hide|reset]|r" .. PARCH ..
       " minimap button · " .. MUTED .. "/ffarm size reset|r" ..
       PARCH .. " panel size (drag corner)|r",
+    MUTED .. "/ffarm data export|import|restore|r" .. PARCH ..
+      " backup/restore all data (Settings > Data)|r",
     MUTED .. "/ffarm prices [auto|auctionator|ahledger|debug]|r" ..
       PARCH .. " · " .. MUTED .. "/ffarm opts marker|mark|pet|r",
     MUTED .. "ForeverFarm v" .. version ..
@@ -5099,6 +10840,14 @@ RefreshPanel = function()
       if b.accent then
         if panelTab == tab then b.accent:Show() else b.accent:Hide() end
       end
+      if b.merge then
+        if panelTab == tab then b.merge:Show() else b.merge:Hide() end
+      end
+      -- page-tab look: active taller/merging, inactive recessed
+      b:SetHeight(panelTab == tab and 28 or 24)
+      if b.SetAlpha then
+        b:SetAlpha(panelTab == tab and 1 or 0.72)
+      end
       if panelTab == tab then
         if b.LockHighlight then Safe(b.LockHighlight, b) end
       elseif b.UnlockHighlight then Safe(b.UnlockHighlight, b) end
@@ -5110,10 +10859,19 @@ RefreshPanel = function()
     end
   end
   if panel.search then
-    if panelTab == "settings" then panel.search:Hide()
-    else panel.search:Show() end
+    if panelTab == "settings" then
+      panel.search:Hide()
+      if panel.searchClear then panel.searchClear:Hide() end
+    else
+      panel.search:Show()
+      if panel.searchClear then
+        panel.searchClear:SetShown(searchText ~= "")
+      end
+    end
   end
   for _, dd in ipairs(panel.dropdowns or {}) do dd.UpdateLabel() end
+  for _, seg in ipairs(panel.segmented or {}) do seg.Update() end
+  if panel.UpdateColumnHeader then panel.UpdateColumnHeader() end
   for _, e in ipairs(panel.fixedChecks or {}) do
     e.cb:SetChecked(db.settings[e.key] and true or false)
   end
@@ -5144,7 +10902,7 @@ RefreshPanel = function()
       banner:SetSize(PanelContentWidth(), 36)
       banner:SetPoint("TOPLEFT", 0, y)
       if banner.SetBackdrop then
-        banner:SetBackdrop({ bgFile = "Interface\Tooltips\UI-Tooltip-Background",
+        banner:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
           edgeFile = "Interface\Tooltips\UI-Tooltip-Border",
           edgeSize = 10, insets = { left = 3, right = 3, top = 3, bottom = 3 } })
         banner:SetBackdropColor(0.16, 0.10, 0.02, 0.95)
@@ -5173,10 +10931,42 @@ RefreshPanel = function()
       panel.rows[#panel.rows + 1] = rowFrame
       y = y - h - 4
     end
-  elseif panelTab == "quests" then
+  elseif panelTab == "dungeons" and dungeonView == "gold" then
+    farms = FF.DungeonGoldRows()
+    for i, r in ipairs(farms) do
+      local rowFrame, h = FF.BuildDungeonGoldRow(child, r, i, y)
+      panel.rows[#panel.rows + 1] = rowFrame
+      y = y - h - 4
+    end
+  elseif panelTab == "dungeons" then
     farms = DungeonQuestRows()
     for i, r in ipairs(farms) do
       local rowFrame, h = BuildQuestRow(child, r, i, y)
+      panel.rows[#panel.rows + 1] = rowFrame
+      y = y - h - 4
+    end
+  elseif panelTab == "favorites" then
+    farms = FilteredFarms()
+    if #farms == 0 then
+      local empty = CreateFrame("Frame", nil, child, "BackdropTemplate")
+      empty:SetSize(PanelContentWidth(), 44)
+      empty:SetPoint("TOPLEFT", 0, y)
+      FF.StyleRow(empty, false)
+      local et = empty:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+      FF.StyleText(et, 12, FF.PARCH_RGB)
+      et:SetPoint("TOPLEFT", 12, -8)
+      et:SetPoint("TOPRIGHT", -12, -8)
+      et:SetJustifyH("LEFT"); et:SetWordWrap(true)
+      et:SetText(PARCH .. (filterKind == "custom"
+        and "No favorite custom routes - star a route under " ..
+          "Farms > Custom to pin it here."
+        or "No favorites yet - click the star on any " ..
+          "farm row in the Farms tab to pin it here.") .. "|r")
+      panel.rows[#panel.rows + 1] = empty
+      y = y - 48
+    end
+    for i, f in ipairs(farms) do
+      local rowFrame, h = BuildRow(child, f, i, y)
       panel.rows[#panel.rows + 1] = rowFrame
       y = y - h - 4
     end
@@ -5188,7 +10978,53 @@ RefreshPanel = function()
       y = y - h - 4
     end
   end
+  -- Empty state (except Favorites/Settings, handled above)
+  if #farms == 0 and panelTab ~= "favorites" and panelTab ~= "settings" then
+    local empty = CreateFrame("Frame", nil, child, "BackdropTemplate")
+    empty:SetSize(PanelContentWidth(), 44)
+    empty:SetPoint("TOPLEFT", 0, y)
+    FF.StyleRow(empty, false)
+    local et = empty:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    FF.StyleText(et, 12, FF.PARCH_RGB)
+    et:SetPoint("TOPLEFT", 12, -8)
+    et:SetPoint("TOPRIGHT", -12, -8)
+    et:SetJustifyH("LEFT"); et:SetWordWrap(true)
+    et:SetText(PARCH .. (searchText ~= ""
+      and ("Nothing matches \"" .. searchText ..
+           "\" - clear the search box (top right) or change filters.")
+      or filterKind == "custom"
+      and "No custom routes yet - Record route to make your own, or Import route to add a friend's Discord route message."
+      or "Nothing to show here with the current filters - try another filter, or scan the AH for fresh prices.") .. "|r")
+    panel.rows[#panel.rows + 1] = empty
+    y = y - 48
+  end
+  -- First-run hint until a real AH scan backs the prices
+  if (panelTab == "farms" or panelTab == "favorites")
+     and ForeverFarmPrices and ForeverFarmPrices.source == "bundled" then
+    local hint = CreateFrame("Frame", nil, child, "BackdropTemplate")
+    hint:SetSize(PanelContentWidth(), 36)
+    hint:SetPoint("TOPLEFT", 0, y)
+    FF.StyleRow(hint, false)
+    local ht = hint:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    FF.StyleText(ht, 12, FF.PARCH_RGB)
+    ht:SetPoint("TOPLEFT", 12, -6)
+    ht:SetPoint("TOPRIGHT", -12, -6)
+    ht:SetJustifyH("LEFT"); ht:SetWordWrap(true)
+    ht:SetText(GOLD .. "First run:|r" .. PARCH ..
+      " prices are bundled estimates. Scan the Auction House with Auctionator or AHledger, close it, and rankings reprice automatically.|r")
+    panel.rows[#panel.rows + 1] = hint
+    y = y - 40
+  end
   child:SetHeight(math.max(1, -y))
+  if panel.clearBtn then
+    local active = pinsFarm or navState or chainNav
+    if panel.clearBtn.SetEnabled then
+      Safe(panel.clearBtn.SetEnabled, panel.clearBtn, active and true or false)
+    end
+    if panel.clearBtn.SetAlpha then
+      panel.clearBtn:SetAlpha(active and 1 or 0.45)
+    end
+  end
   if panel.priceSub and ForeverFarmPrices and ForeverFarmPrices.Label then
     panel.priceSub:SetText(MUTED .. ForeverFarmPrices.Label() .. "|r")
   end
@@ -5201,14 +11037,42 @@ RefreshPanel = function()
       or " known recipes craftable from your mats · craft vs sell raw"))
     or panelTab == "reps"
     and (#farms .. " factions · Darnassus featured (Nightsaber)")
-    or panelTab == "quests"
+    or (panelTab == "farms" or panelTab == "favorites")
+       and filterKind == "custom"
+    and (#farms .. (panelTab == "favorites"
+      and " favorite custom routes" or " custom routes")
+      .. " \194\183 recorded/imported \194\183 Export shares to Discord")
+    or panelTab == "favorites"
+    and (#farms .. " favorite farms · ranked by "
+      .. (FF.IncludeTravelGph() and "eff. g/hr incl. travel"
+          or "at-farm g/hr") .. " · live prices")
+    or panelTab == "dungeons" and dungeonView == "gold"
+    and (#farms .. " dungeons · estimated gold per run, per person · party of " ..
+      ((db.settings and db.settings.dungeonPartySize) or 1))
+    or panelTab == "dungeons"
     and (#farms .. " dungeons with quests left · sorted by XP still available · all levels shown")
     or filterKind == "rotation"
     and ("Rotation trio - varied zone+type within ~15% of top; Shuffle for another")
-    or (#farms .. " farms · ranked by stacked total value" ..
+    or (#farms .. " farms · ranked by "
+        .. (FF.IncludeTravelGph()
+            and "eff. g/hr incl. travel (at-farm rate in rows)"
+            or "at-farm g/hr (eff. incl. travel in rows)") ..
         (mine and (" · for " .. (CLASS_NAMES[mine] or mine)) or "") ..
         ((db.settings and db.settings.showOtherClasses)
           and " · other classes shown" or "")))
+  if session then
+    local st = SessionStats()
+    if st.traveling then
+      panel.count:SetText(panel.count:GetText() .. string.format(
+        "  ·  session: %s traveling %s (farming timer on arrival)",
+        session.farm or "farm", FF.FormatDuration(st.travelSecs)))
+    else
+      panel.count:SetText(panel.count:GetText() .. string.format(
+        "  ·  session: %s %02d:%02d farming · %.1fg/hr · %d nodes",
+        session.farm or "farm", math.floor(st.farmingSecs / 60),
+        st.farmingSecs % 60, st.totalGph, st.nodes))
+    end
+  end
 end
 
 local function CreatePanel()
@@ -5258,8 +11122,8 @@ local function CreatePanel()
   headLine:SetHeight(1)
   local listLine = FF.Hairline(f, 16, -164, 100, 0.22)
   listLine:ClearAllPoints()
-  listLine:SetPoint("TOPLEFT", 16, -164)
-  listLine:SetPoint("TOPRIGHT", -16, -164)
+  listLine:SetPoint("TOPLEFT", 16, -216)
+  listLine:SetPoint("TOPRIGHT", -16, -216)
   listLine:SetHeight(1)
 
   local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
@@ -5267,31 +11131,56 @@ local function CreatePanel()
   local clearBtn = GoldButton(f, "Clear map", 96, 22)
   clearBtn:SetPoint("TOPRIGHT", -42, -12)
   clearBtn:SetScript("OnClick", function() ClearMap() end)
+  f.clearBtn = clearBtn
+  local freeBtn = GoldButton(f, "Free Farm", 96, 22)
+  freeBtn:SetPoint("TOPRIGHT", -146, -12)
+  freeBtn:SetScript("OnClick", function() FF.StartFreeFarm() end)
+  f.freeBtn = freeBtn
 
-  -- v0.9.0 tab bar: Farms | Quests | Reps | Profs | Settings.
-  -- Each tab owns one control row; dropdowns replace the old
-  -- crowded filter-button rows, checkboxes only for on/off.
-  local tabs = { "farms", "quests", "reps", "profs", "settings" }
+  -- v1.2.4 page tabs: tab row sits on a divider line; the active
+  -- tab is taller and merges into the content below (merge strip
+  -- covers the divider under it), inactive tabs are recessed.
+  local tabDivider = FF.Hairline(f, 16, -84, 100, 0.55)
+  tabDivider:ClearAllPoints()
+  tabDivider:SetPoint("TOPLEFT", 16, -84)
+  tabDivider:SetPoint("TOPRIGHT", -16, -84)
+  tabDivider:SetHeight(1)
+  local tabDivider2 = FF.Hairline(f, 16, -86, 100, 0.18)
+  tabDivider2:ClearAllPoints()
+  tabDivider2:SetPoint("TOPLEFT", 16, -86)
+  tabDivider2:SetPoint("TOPRIGHT", -16, -86)
+  tabDivider2:SetHeight(1)
+  local tabs = { "farms", "favorites", "dungeons", "reps", "profs", "settings" }
   f.tabBtns = {}
   local tx = 16
   for _, tab in ipairs(tabs) do
     local w = tab == "settings" and 112 or 100
-    local b = GoldButton(f, tab, w, 24)
+    local b = GoldButton(f, tab, w, 26)
     b:SetPoint("TOPLEFT", tx, -56)
     local t = tab
     local accent = b:CreateTexture(nil, "OVERLAY")
     accent:SetHeight(3)
-    accent:SetPoint("BOTTOMLEFT", 6, 2)
-    accent:SetPoint("BOTTOMRIGHT", -6, 2)
+    accent:SetPoint("TOPLEFT", 6, -2)
+    accent:SetPoint("TOPRIGHT", -6, -2)
     FF.ColorTexture(accent, 1, 0.82, 0, 0.95)
     accent:Hide()
     b.accent = accent
+    -- merge strip: panel-dark block over the divider so the
+    -- active tab reads as one page with the content area
+    local merge = b:CreateTexture(nil, "OVERLAY")
+    merge:SetHeight(5)
+    merge:SetPoint("BOTTOMLEFT", 3, -3)
+    merge:SetPoint("BOTTOMRIGHT", -3, -3)
+    FF.ColorTexture(merge, 0.07, 0.055, 0.03, 1)
+    merge:Hide()
+    b.merge = merge
     b:SetScript("OnClick", function() SetPanelTab(t) end)
     f.tabBtns[tab] = b
     tx = tx + w + 4
   end
 
   f.dropdowns = {}
+  f.segmented = {}
   f.fixedChecks = {}
   f.controlFrames = {}
   f.rows = {}
@@ -5300,6 +11189,22 @@ local function CreatePanel()
     f.dropdowns[#f.dropdowns + 1] = dd
     return dd
   end
+  local function Segmented(parent, x, y, options, getValue, onSelect, btnW)
+    local seg = FF.MakeSegmented(parent, x, y, options, getValue,
+                              onSelect, btnW)
+    f.segmented[#f.segmented + 1] = seg
+    return seg
+  end
+  local function SegLabel(parent, x, y, text, w)
+    local lbl = parent:CreateFontString(nil, "OVERLAY",
+                                        "GameFontHighlightSmall")
+    FF.StyleText(lbl, 11, FF.MUTED_RGB)
+    lbl:SetPoint("TOPLEFT", x, y - 6)
+    lbl:SetWidth(w or 52)
+    lbl:SetJustifyH("LEFT"); lbl:SetWordWrap(false)
+    lbl:SetText(MUTED .. text .. "|r")
+    return lbl
+  end
   local function Check(parent, x, y, key, label)
     local cb = SettingCheck(parent, x, y, key, label)
     f.fixedChecks[#f.fixedChecks + 1] = { key = key, cb = cb }
@@ -5307,151 +11212,166 @@ local function CreatePanel()
   end
   local function ControlFrame(tab)
     local fr = CreateFrame("Frame", nil, f)
-    fr:SetSize(math.max(508, (f:GetWidth() or 560) - 32), 58)
-    fr:SetPoint("TOPLEFT", 16, -86)
+    fr:SetSize(math.max(508, (f:GetWidth() or 560) - 32), 84)
+    fr:SetPoint("TOPLEFT", 16, -90)
     f.controlFrames[tab] = fr
     return fr
   end
-  local function Hint(parent, text)
+  local function Hint(parent, text, y)
     local lbl = parent:CreateFontString(nil, "OVERLAY",
                                         "GameFontHighlightSmall")
     FF.StyleText(lbl, 11, FF.MUTED_RGB)
-    lbl:SetPoint("TOPLEFT", 2, -36)
+    lbl:SetPoint("TOPLEFT", 2, (y or -56) - 6)
     lbl:SetText(MUTED .. text .. "|r")
     return lbl
   end
-
-  -- Farms tab controls
-  local farmsCtl = ControlFrame("farms")
-  local farmTypes = {
-    { value = "all", label = "Best for me" },
-    { value = "open", label = "Open world" },
-    { value = "dungeon", label = "Dungeon" },
-    { value = "mining", label = "Mining" },
-    { value = "herbalism", label = "Herbalism" },
-    { value = "skinning", label = "Skinning" },
-    { value = "rotation", label = "Rotation" },
+  local sessionOptions = {
+    { value = 15, label = "15m" }, { value = 30, label = "30m" },
+    { value = 60, label = "60m" }, { value = 120, label = "120m" },
   }
-  Dropdown(farmsCtl, 0, 0, 210,
-    function()
-      for _, o in ipairs(farmTypes) do
-        if o.value == farmKind then return "Type: " .. o.label end
-      end
-      return "Type: Best for me"
-    end,
-    function() return farmTypes end,
-    function(v)
-      farmKind = v; filterKind = v
-      db.settings.farmKind = v
-      RefreshPanel()
-    end)
+  local function SessionSegmented(ctl)
+    SegLabel(ctl, 0, -28, "Session", 52)
+    Segmented(ctl, 54, -28, sessionOptions,
+      function() return (db.settings and db.settings.sessionMinutes) or 60 end,
+      function(v) db.settings.sessionMinutes = v; RefreshPanel() end, 52)
+  end
+  local questSortOptions = {
+    { value = "rep", label = "XP/Rep" },
+    { value = "level", label = "Level" },
+    { value = "zone", label = "Zone" },
+  }
+  local function QuestSortSegmented(ctl, x, y)
+    SegLabel(ctl, x, y, "Quest sort", 72)
+    Segmented(ctl, x + 74, y, questSortOptions,
+      function() return (db.settings and db.settings.repQuestSort) or "rep" end,
+      function(v) db.settings.repQuestSort = v; RefreshPanel() end, 72)
+  end
+
+  -- Farms/Favorites type filter. v1.2.13 Custom shows only
+  -- recorded/imported routes, with a live count badge.
+  local function FarmTypeOptions()
+    return {
+      { value = "all", label = "Best", width = 48 },
+      { value = "open", label = "Open", width = 48 },
+      { value = "dungeon", label = "Dungeon", width = 66 },
+      { value = "mining", label = "Mining", width = 58 },
+      { value = "herbalism", label = "Herb", width = 46 },
+      { value = "skinning", label = "Skin", width = 46 },
+      { value = "custom", label = "Custom", width = 88,
+        labelFn = function()
+          return "Custom (" .. #((db and db.customRoutes) or {}) .. ")"
+        end,
+        tip = { "Custom routes",
+          "Only routes you recorded or imported from friends." } },
+      { value = "rotation", label = "Rotate", width = 58 },
+    }
+  end
+
+  -- Farms tab controls: segmented button rows (v1.2.4)
+  local farmsCtl = ControlFrame("farms")
+  Segmented(farmsCtl, 0, 0, FarmTypeOptions(),
+  function() return farmKind end,
+  function(v)
+    farmKind = v; filterKind = v
+    db.settings.farmKind = v
+    RefreshPanel()
+  end, 70)
+  SessionSegmented(farmsCtl)
   local shuffle = GoldButton(farmsCtl, "Shuffle", 76, 24)
-  shuffle:SetPoint("TOPLEFT", 216, 0)
+  shuffle:SetPoint("TOPLEFT", 274, -28)
   shuffle:SetScript("OnClick", function()
     db.rotationSeed = (db.rotationSeed or 1) + 1
     farmKind = "rotation"; filterKind = "rotation"
     db.settings.farmKind = "rotation"
     RefreshPanel()
   end)
-  Dropdown(farmsCtl, 0, -30, 210,
-    function()
-      return "Session: " ..
-        ((db.settings and db.settings.sessionMinutes) or 60) .. " min"
-    end,
-    function()
-      local opts = {}
-      for _, m in ipairs({ 15, 30, 60, 120 }) do
-        opts[#opts + 1] = { value = m, label = m .. " minutes" }
-      end
-      return opts
-    end,
-    function(v) db.settings.sessionMinutes = v; RefreshPanel() end)
-  Check(farmsCtl, 216, -30, "showOtherClasses", "Other classes")
-  Hint(farmsCtl, "")
-  -- (session note moved into count line; keep layout clean)
+  Check(farmsCtl, 356, -28, "showOtherClasses", "Other classes")
+  Hint(farmsCtl, "Click a column header to sort", -56)
+  local recordBtn = GoldButton(farmsCtl, "Record route", 110, 24)
+  recordBtn:SetPoint("TOPLEFT", 230, -56)
+  recordBtn._tip = { "Record custom route",
+    "Ride your loop (2+ laps optimizes it, detours pruned); waypoint every ~40 yd, Add marker for NPC/slow-fall steps. /ffarm record start" }
+  recordBtn:SetScript("OnClick", function()
+    if FF.recording then FF.StopRecording()
+    else FF.StartRecording(); if panel then panel:Hide() end end
+  end)
+  local importBtn = GoldButton(farmsCtl, "Import route", 110, 24)
+  importBtn:SetPoint("TOPLEFT", 346, -56)
+  importBtn._tip = { "Import custom route",
+    "Paste a friend's whole Discord route message (or a bare FFROUTE string). /ffarm import" }
+  importBtn:SetScript("OnClick", function()
+    FF.ShowShareDialog("import")
+  end)
 
-  -- Quests tab controls
-  local questsCtl = ControlFrame("quests")
-  Dropdown(questsCtl, 0, 0, 220,
-    function()
-      local v = (db.settings and db.settings.repQuestSort) or "rep"
-      return "Quest sort: " ..
-        (v == "level" and "Level" or v == "zone" and "Pickup zone"
-         or "XP rewarded")
-    end,
-    function()
-      return {
-        { value = "rep", label = "XP rewarded (high first)" },
-        { value = "level", label = "Quest level" },
-        { value = "zone", label = "Pickup zone" },
-      }
-    end,
-    function(v) db.settings.repQuestSort = v; RefreshPanel() end)
-  Check(questsCtl, 228, 0, "questMyLevel", "My lvl only")
-  Check(questsCtl, 352, 0, "questHideDone", "Hide done")
-  Hint(questsCtl, "All dungeons with quests left, any level")
+  -- Favorites tab controls (same session ranking as Farms)
+  local favCtl = ControlFrame("favorites")
+  Segmented(favCtl, 0, 0, FarmTypeOptions(),
+  function() return farmKind end,
+  function(v)
+    farmKind = v; filterKind = v
+    db.settings.farmKind = v
+    RefreshPanel()
+  end, 70)
+  SessionSegmented(favCtl)
+  Hint(favCtl, "Star farms in the Farms tab to pin them here", -56)
 
-  -- Reps tab controls
+  -- Dungeons tab controls: Gold/Quests + party size segmented
+  local questsCtl = ControlFrame("dungeons")
+  Segmented(questsCtl, 0, 0, {
+    { value = "gold", label = "Gold" },
+    { value = "quests", label = "Quests" },
+  }, function() return dungeonView end,
+  function(v)
+    dungeonView = v
+    db.settings.dungeonView = v
+    RefreshPanel()
+  end, 92)
+  Segmented(questsCtl, 190, 0, {
+    { value = 1, label = "Solo" }, { value = 2, label = "Duo" },
+    { value = 3, label = "Trio" }, { value = 4, label = "4" },
+    { value = 5, label = "5" },
+  }, function()
+    return (db.settings and db.settings.dungeonPartySize) or 1
+  end,
+  function(v) db.settings.dungeonPartySize = v; RefreshPanel() end, 62)
+  QuestSortSegmented(questsCtl, 0, -28)
+  Check(questsCtl, 300, -28, "questHideDone", "Hide done")
+  Check(questsCtl, 396, -28, "questMyLevel", "My lvl")
+  Hint(questsCtl, "Gold = coin+trash+BoE+disenchant est. per person", -56)
+
+  -- Reps tab controls (faction sort = column headers)
   local repsCtl = ControlFrame("reps")
-  Dropdown(repsCtl, 0, 0, 190,
-    function()
-      return "Sort: " ..
-        (((db.settings and db.settings.repSort) or "closest") == "name"
-         and "Name" or "Closest to next")
-    end,
-    function()
-      return {
-        { value = "closest", label = "Closest to next standing" },
-        { value = "name", label = "Faction name" },
-      }
-    end,
-    function(v) db.settings.repSort = v; RefreshPanel() end)
-  Dropdown(repsCtl, 196, 0, 210,
-    function()
-      local v = (db.settings and db.settings.repQuestSort) or "rep"
-      return "Quest sort: " ..
-        (v == "level" and "Level" or v == "zone" and "Zone" or "Rep")
-    end,
-    function()
-      return {
-        { value = "rep", label = "Rep rewarded (high first)" },
-        { value = "level", label = "Quest level" },
-        { value = "zone", label = "Zone" },
-      }
-    end,
-    function(v) db.settings.repQuestSort = v; RefreshPanel() end)
-  Check(repsCtl, 412, 0, "repGold", "Gold+Rep")
-  Hint(repsCtl, "Mobs, quests and turn-ins per faction")
+  QuestSortSegmented(repsCtl, 0, 0)
+  Check(repsCtl, 300, 0, "repGold", "Gold+Rep")
+  Hint(repsCtl, "Mobs, quests and turn-ins per faction", -28)
 
   -- Profs tab controls
   local profsCtl = ControlFrame("profs")
-  Dropdown(profsCtl, 0, 0, 200,
-    function()
-      return "List: " ..
-        (profView == "buy" and "Get recipes" or "Craft with my mats")
-    end,
-    function()
-      return {
-        { value = "craft", label = "Craft with my mats" },
-        { value = "buy", label = "Get recipes" },
-      }
-    end,
-    function(v) profView = v; RefreshPanel() end)
-  Dropdown(profsCtl, 206, 0, 160,
-    function()
-      local v = (db.settings and db.settings.profFreqMin) or 0
-      return "Freq: " .. (v == 0 and "Any" or (v .. "+ listed"))
-    end,
-    function()
-      local opts = {}
-      for _, v in ipairs(FREQ_STEPS) do
-        opts[#opts + 1] = { value = v,
-          label = v == 0 and "Any frequency" or (v .. "+ listed") }
-      end
-      return opts
-    end,
-    function(v) db.settings.profFreqMin = v; RefreshPanel() end)
-  Dropdown(profsCtl, 372, 0, 156,
+  Segmented(profsCtl, 0, 0, {
+    { value = "craft", label = "Craft mats" },
+    { value = "buy", label = "Get recipes" },
+  }, function() return profView end,
+  function(v) profView = v; RefreshPanel() end, 126)
+  Segmented(profsCtl, 256, 0, {
+    { value = 0, label = "Any" }, { value = 10, label = "10+" },
+    { value = 100, label = "100+" }, { value = 1000, label = "1000+" },
+  }, function()
+    return (db.settings and db.settings.profFreqMin) or 0
+  end,
+  function(v) db.settings.profFreqMin = v; RefreshPanel() end, 62)
+  Segmented(profsCtl, 0, -28, {
+    { value = "all", label = "All" }, { value = "ah", label = "AH" },
+    { value = "vendor", label = "Vendor" },
+    { value = "rep", label = "Rep" },
+    { value = "quest", label = "Quest" },
+    { value = "drop", label = "Drop" },
+    { value = "trainer", label = "Trainer" },
+  }, function()
+    return (db.settings and db.settings.profSource) or "all"
+  end,
+  function(v) db.settings.profSource = v; RefreshPanel() end, 70)
+  -- Profession filter stays a dropdown: option set is dynamic
+  Dropdown(profsCtl, 0, -56, 190,
     function()
       return "Prof: " .. ((db.settings and db.settings.profFilter) or "All")
     end,
@@ -5466,26 +11386,16 @@ local function CreatePanel()
       return opts
     end,
     function(v) db.settings.profFilter = v; RefreshPanel() end)
-  Dropdown(profsCtl, 0, -30, 190,
-    function()
-      local v = (db.settings and db.settings.profSource) or "all"
-      for _, o in ipairs(SOURCE_FILTERS) do
-        if o.value == v then return "Source: " .. o.label end
-      end
-      return "Source: All sources"
-    end,
-    function() return SOURCE_FILTERS end,
-    function(v) db.settings.profSource = v; RefreshPanel() end)
   local profHint = profsCtl:CreateFontString(nil, "OVERLAY",
-                                             "GameFontHighlight")
+                                             "GameFontHighlightSmall")
   FF.StyleText(profHint, 11, FF.MUTED_RGB)
-  profHint:SetPoint("TOPLEFT", 196, -36)
-  profHint:SetText(MUTED .. "Get recipes: unknown only, by source; frequency = listed qty|r")
+  profHint:SetPoint("TOPLEFT", 196, -62)
+  profHint:SetText(MUTED .. "Frequency = listed qty|r")
 
-  -- Settings tab controls (price source + pin size; the rest of
-  -- Settings scrolls below)
+  -- Settings tab controls (price source stays a dropdown: labels
+  -- carry scan ages; pin/arrow pick-ones are segmented)
   local settingsCtl = ControlFrame("settings")
-  Dropdown(settingsCtl, 0, 0, 360,
+  Dropdown(settingsCtl, 0, 0, 344,
     function()
       local mode = (db.settings and db.settings.priceSource) or "auto"
       if ForeverFarmPrices and ForeverFarmPrices.Ages then
@@ -5521,7 +11431,7 @@ local function CreatePanel()
       RefreshPanel()
     end)
   local refreshBtn = GoldButton(settingsCtl, "Refresh prices", 150, 24)
-  refreshBtn:SetPoint("TOPLEFT", 366, 0)
+  refreshBtn:SetPoint("TOPLEFT", 350, 0)
   refreshBtn:SetScript("OnClick", function()
     if ForeverFarmPrices and ForeverFarmPrices.Refresh then
       pcall(ForeverFarmPrices.Refresh, db.settings.priceSource)
@@ -5529,49 +11439,206 @@ local function CreatePanel()
     end
     RefreshPanel()
   end)
-  Dropdown(settingsCtl, 0, -30, 210,
-    function()
-      local v = (db.settings and db.settings.pinSize) or "small"
-      return "Pin size: " .. v:sub(1, 1):upper() .. v:sub(2)
-    end,
-    function()
-      return {
-        { value = "small", label = "Small" },
-        { value = "medium", label = "Medium" },
-        { value = "large", label = "Large" },
-      }
-    end,
-    function(v) db.settings.pinSize = v; RefreshPins(false) end)
-  Hint(settingsCtl, "")
-  local pinHint = settingsCtl:CreateFontString(nil, "OVERLAY",
-                                               "GameFontHighlight")
-  FF.StyleText(pinHint, 11, FF.MUTED_RGB)
-  pinHint:SetPoint("TOPLEFT", 216, -36)
-  pinHint:SetText(MUTED .. "map pin / waypoint marker size|r")
+  SegLabel(settingsCtl, 0, -28, "Pin", 32)
+  Segmented(settingsCtl, 34, -28, {
+    { value = "small", label = "Small" },
+    { value = "medium", label = "Med" },
+    { value = "large", label = "Large" },
+  }, function()
+    return (db.settings and db.settings.pinSize) or "small"
+  end,
+  function(v) db.settings.pinSize = v; RefreshPins(false) end, 62)
+  SegLabel(settingsCtl, 232, -28, "Arrow", 42)
+  Segmented(settingsCtl, 276, -28, {
+    { value = "small", label = "S" }, { value = "medium", label = "M" },
+    { value = "large", label = "L" }, { value = "xl", label = "XL" },
+  }, function()
+    return (db.settings and db.settings.navArrowSize) or "medium"
+  end,
+  function(v)
+    db.settings.navArrowSize = v
+    if FF.ApplyNavArrowStyle then FF.ApplyNavArrowStyle() end
+  end, 52)
+  SegLabel(settingsCtl, 0, -56, "Color", 42)
+  Segmented(settingsCtl, 44, -56, {
+    { value = "green", label = "Green" },
+    { value = "gold", label = "Gold" },
+    { value = "red", label = "Red" },
+    { value = "blue", label = "Blue" },
+    { value = "purple", label = "Purple" },
+    { value = "white", label = "White" },
+  }, function()
+    return (db.settings and db.settings.navArrowColor) or "green"
+  end,
+  function(v)
+    db.settings.navArrowColor = v
+    if FF.ApplyNavArrowStyle then FF.ApplyNavArrowStyle() end
+  end, 70)
 
-  -- Search (Farms/Quests/Reps/Profs lists)
+  -- Search (list tabs)
   local search = CreateFrame("EditBox", nil, f, "InputBoxTemplate")
   search:SetSize(180, 22)
-  search:SetPoint("TOPRIGHT", -16, -116)
+  search:SetPoint("TOPRIGHT", -42, -146)
   search:SetAutoFocus(false)
+  if search.EnableMouse then search:EnableMouse(true) end
+  if search.SetFrameLevel and f.GetFrameLevel then
+    Safe(search.SetFrameLevel, search, (f:GetFrameLevel() or 1) + 30)
+  end
+  if search.SetTextInsets then
+    Safe(search.SetTextInsets, search, 6, 6, 0, 0)
+  end
+  search:SetScript("OnMouseDown", function(self) FF.FocusEdit(self) end)
+  local searchHint = search:CreateFontString(nil, "OVERLAY",
+                                             "GameFontHighlightSmall")
+  FF.StyleText(searchHint, 11, FF.MUTED_RGB)
+  searchHint:SetPoint("LEFT", 6, 0)
+  searchHint:SetText(MUTED .. "Search name / zone / drop...|r")
+  local searchClear = GoldButton(f, "x", 22, 22)
+  searchClear:SetPoint("LEFT", search, "RIGHT", 2, 0)
+  searchClear._tip = { "Clear search", "Clear the search filter." }
+  searchClear:Hide()
+  searchClear:SetScript("OnClick", function()
+    search:SetText("")
+    search:ClearFocus()
+  end)
+  local function SyncSearchHint()
+    local has = (search:GetText() or "") ~= ""
+    searchHint:SetShown(not has)
+    searchClear:SetShown(has)
+  end
   search:SetScript("OnTextChanged", function(self)
     searchText = (self:GetText() or ""):lower()
+    SyncSearchHint()
     RefreshPanel()
   end)
-  search:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+  search:SetScript("OnEscapePressed", function(self)
+    self:SetText("")
+    self:ClearFocus()
+  end)
+  SyncSearchHint()
   f.search = search
+  f.searchClear = searchClear
 
   local count = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
   FF.StyleText(count, 11, FF.MUTED_RGB)
-  count:SetPoint("TOPLEFT", 16, -150)
-  count:SetPoint("TOPRIGHT", -16, -150)
+  count:SetPoint("TOPLEFT", 16, -178)
+  count:SetPoint("TOPRIGHT", -16, -178)
   count:SetJustifyH("LEFT")
   count:SetWordWrap(false)
   if count.SetMaxLines then Safe(count.SetMaxLines, count, 1) end
   f.count = count
 
+  -- v1.2.4 column header row: click to sort asc/desc, arrow on
+  -- the active column, active column gold. Travel is its own
+  -- right-aligned column before the value column.
+  local colHeader = CreateFrame("Frame", nil, f, "BackdropTemplate")
+  colHeader:SetSize(PanelContentWidth(), 20)
+  colHeader:SetPoint("TOPLEFT", 16, -194)
+  if colHeader.SetBackdrop then
+    colHeader:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background" })
+    colHeader:SetBackdropColor(0.16, 0.11, 0.04, 0.85)
+  end
+  if colHeader.SetFrameLevel and f.GetFrameLevel then
+    Safe(colHeader.SetFrameLevel, colHeader,
+         (f:GetFrameLevel() or 1) + 20)
+  end
+  -- v1.2.13 star column header (Farms/Favorites incl. Custom
+  -- filter): small star icon over the row stars; Name header
+  -- starts after it. Other lists keep Name at the row text x.
+  local colStar = colHeader:CreateTexture(nil, "OVERLAY")
+  colStar:SetSize(14, 14)
+  colStar:SetPoint("LEFT", 7, 0)
+  colStar:SetTexture(
+    "Interface\\TargetingFrame\\UI-RaidTargetingIcon_1")
+  if colStar.SetVertexColor then
+    colStar:SetVertexColor(1, 0.82, 0, 0.9)
+  end
+  colStar:Hide()
+  f.columnStar = colStar
+  f.columnBtns = {}
+  local function ColumnDefs()
+    if panelTab == "settings" then return nil end
+    if panelTab == "dungeons" and dungeonView == "gold" then
+      return "dunggold", {
+        { key = "name", label = "Name", dir = 1, align = "LEFT", left = 10 },
+        { key = "travel", label = "Travel", dir = 1, right = 112, width = 64 },
+        { key = "gph", label = "g/hr pp", dir = -1, right = 10, width = 98 },
+      }
+    elseif panelTab == "dungeons" then
+      return "quests", {
+        { key = "name", label = "Name", dir = 1, align = "LEFT", left = 10 },
+        { key = "travel", label = "Travel", dir = 1, right = 112, width = 64 },
+        { key = "gold", label = "Gold", dir = -1, right = 10, width = 98 },
+        { key = "level", label = "Level", dir = 1, right = 182, width = 52 },
+      }
+    elseif panelTab == "reps" then
+      return "reps", {
+        { key = "name", label = "Name", dir = 1, align = "LEFT", left = 10 },
+        { key = "rep", label = "Rep left", dir = 1, right = 10, width = 118 },
+      }
+    elseif panelTab == "profs" then
+      return "profs", {
+        { key = "name", label = "Name", dir = 1, align = "LEFT", left = 10 },
+        { key = "freq", label = "Frequency", dir = -1, right = 112, width = 64 },
+        { key = "profit", label = "Profit", dir = -1, right = 10, width = 98 },
+      }
+    end
+    return panelTab == "favorites" and "favorites" or "farms", {
+      { key = "name", label = "Name", dir = 1, align = "LEFT", left = 30 },
+      { key = "travel", label = "Travel", dir = 1, right = 122, width = 64 },
+      { key = "gph", label = "g/hr", dir = -1, right = 40, width = 78 },
+    }
+  end
+  f.UpdateColumnHeader = function()
+    for _, b in ipairs(f.columnBtns or {}) do
+      b:Hide(); b:SetParent(nil)
+    end
+    f.columnBtns = {}
+    local list, cols = ColumnDefs()
+    if not cols then colHeader:Hide(); return end
+    colHeader:Show()
+    if f.columnStar then
+      f.columnStar:SetShown(panelTab == "farms"
+                            or panelTab == "favorites")
+    end
+    colHeader:SetWidth(PanelContentWidth())
+    local sort = FF.GetSort(list)
+    for _, col in ipairs(cols) do
+      local active = sort.key == col.key
+      local arrow = active and (sort.dir >= 0 and " ^" or " v") or ""
+      local b = CreateFrame("Button", nil, colHeader)
+      b:SetHeight(20)
+      if col.align == "LEFT" then
+        b:SetPoint("TOPLEFT", col.left or 10, 0)
+        b:SetWidth(220)
+      else
+        b:SetPoint("TOPRIGHT", -(col.right - (col.width or 64)), 0)
+        b:SetWidth(col.width or 64)
+      end
+      local fs = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+      FF.StyleText(fs, 11, active and FF.GOLD_RGB or FF.MUTED_RGB, true)
+      fs:SetAllPoints()
+      fs:SetJustifyH(col.align == "LEFT" and "LEFT" or "RIGHT")
+      fs:SetText((active and GOLD or MUTED) .. col.label .. arrow .. "|r")
+      b._tip = { "Sort by " .. col.label,
+                 "Click to sort; click again to reverse." }
+      b:SetScript("OnEnter", function(self)
+        FF.ShowTip(self, self._tip)
+      end)
+      b:SetScript("OnLeave", function()
+        if GameTooltip then GameTooltip:Hide() end
+      end)
+      local key, dir = col.key, col.dir
+      b:SetScript("OnClick", function()
+        FF.ToggleSort(list, key, dir)
+        RefreshPanel()
+      end)
+      f.columnBtns[#f.columnBtns + 1] = b
+    end
+  end
+
   local scroll = CreateFrame("ScrollFrame", "ForeverFarmScroll", f, "UIPanelScrollFrameTemplate")
-  scroll:SetPoint("TOPLEFT", 16, -168)
+  scroll:SetPoint("TOPLEFT", 16, -220)
   scroll:SetPoint("BOTTOMRIGHT", -36, 16)
   local child = CreateFrame("Frame", nil, scroll)
   child:SetSize(PanelContentWidth(), 400)
@@ -5583,7 +11650,7 @@ local function CreatePanel()
   -- persisted and the list/controls reflow to the new width.
   local function LayoutPanel()
     local w = f:GetWidth() or 560
-    local tabW = math.floor((w - 32 - 16) / 5)
+    local tabW = math.floor((w - 32 - (#tabs - 1) * 4) / #tabs)
     local x = 16
     for _, tab in ipairs(tabs) do
       local b = f.tabBtns[tab]
@@ -5597,6 +11664,7 @@ local function CreatePanel()
       fr:SetWidth(math.max(508, w - 32))
     end
     if f.scrollChild then f.scrollChild:SetWidth(PanelContentWidth()) end
+    if f.columnHeader then f.columnHeader:SetWidth(PanelContentWidth()) end
     if f.search then
       f.search:SetWidth(math.max(140, math.min(240, w * 0.32)))
     end
@@ -5797,48 +11865,30 @@ for _, ev in ipairs({ "ADDON_LOADED", "PLAYER_LOGIN",
                       "TRADE_SKILL_DATA_SOURCE_CHANGED",
                       "SKILL_LINES_CHANGED",
                       "PLAYER_INTERACTION_MANAGER_FRAME_HIDE",
-                      "QUEST_TURNED_IN", "QUEST_LOG_UPDATE" }) do
+                      "QUEST_TURNED_IN", "QUEST_LOG_UPDATE",
+                      "ZONE_CHANGED_NEW_AREA", "ZONE_CHANGED",
+                      "PLAYER_DEAD", "PLAYER_ALIVE", "PLAYER_UNGHOST",
+                      "UNIT_SPELLCAST_SUCCEEDED" }) do
   SafeRegisterEvent(frame, ev)
 end
 
 local function OnEventHandler(_, event, ...)
   if event == "ADDON_LOADED" then
     if (...) ~= ADDON then return end
-    -- v0.4.1 rename migration: adopt settings/sessions from the old
-    -- ForeverFarm SavedVariables (declared in the .toc so it still loads
-    -- after the old folder is deleted) the first time ForeverFarmDB is empty.
-    if (not ForeverFarmDB or not next(ForeverFarmDB)) and type(ForeverFarm) == "table"
-       and next(ForeverFarm) then
-      ForeverFarmDB = ForeverFarm
-      Print("Settings migrated from the old ForeverFarm addon.")
-    end
     db = ForeverFarmDB
+    FF.MigrateDB()
     db.sessions = db.sessions or {}
     db.mobNames = db.mobNames or {}
     db.settings = db.settings or {}
-    local defaults = { marker = true, pet = true, mark = false,
-                       combatLog = false, pins = true, routeNodes = false,
-                       hudSessionOnly = true, skinning = true,
-                       stackNodes = true, pinSize = "small",
-                       showOtherClasses = false, navArrow = true,
-                       sessionMinutes = 60, priceSource = "auto",
-                       useTomTom = false, navLock = false,
-                       navScale = 1, questMyLevel = false,
-                       questHideDone = true, profFreqMin = 0, profFilter = "All", profSource = "all",
-                       repSort = "closest", repQuestSort = "rep", repGold = true,
-                       panelTab = "farms", farmKind = "all",
-                       minimapButton = true, minimapAngle = 215,
-                       panelWidth = 560, panelHeight = 560, hudScale = 1 }
-    for k, v in pairs(defaults) do
-      if db.settings[k] == nil then db.settings[k] = v end
-    end
-    -- v0.5.3: Web/Baked sources removed; migrate saved choice.
-    if db.settings.priceSource == "web"
-       or db.settings.priceSource == "baked" then
-      db.settings.priceSource = "auto"
-    end
-    db.macroOpts = db.settings  -- v0.1 compat alias
+    FF.FillSettingDefaults()
+    db.favorites = db.favorites or {}
+    db.customRoutes = db.customRoutes or {}
+    db.refinedRoutes = db.refinedRoutes or {}
+    db.routeAutoRefine = db.routeAutoRefine or {}
+    FF.RebuildCustomFarms()
+    dungeonView = db.settings.dungeonView or "quests"
     panelTab = db.settings.panelTab or "farms"
+    if panelTab == "quests" then panelTab = "dungeons" end
     farmKind = db.settings.farmKind or "all"
     SetPanelTab(panelTab)
     -- Addon-first prices: Auctionator/AHledger scan data, bundled
@@ -5872,7 +11922,7 @@ local function OnEventHandler(_, event, ...)
             function() pcall(RefreshPins, false) end)
     end
     if db.currentMob then pcall(ApplyMacro, db.currentMob) end
-    Print("v1.1.0 loaded. /ffarm for the panel (Farms/Quests/Reps/Profs/Settings), /ffarm help for commands.")
+    Print("v1.2.21 loaded. /ffarm for the panel (Farms/Favorites/Dungeons/Reps/Profs/Settings), /ffarm help for commands.")
 
   elseif event == "BANKFRAME_OPENED" then
     pcall(ScanBank)
@@ -5922,12 +11972,19 @@ local function OnEventHandler(_, event, ...)
           " " .. (c.class or "") .. ", " .. Money(c.goldCopper) ..
           ". Saved for dashboard import on logout/reload.")
 
+  elseif event == "ZONE_CHANGED_NEW_AREA" or event == "ZONE_CHANGED" then
+    -- Travel legs advance on zone entry even when the arrow is
+    -- hidden (TomTom mode / navArrow off): drive one update tick.
+    if navDest and navDest.isLeg then pcall(UpdateNavArrow) end
+    if FF.CheckSessionArrival then pcall(FF.CheckSessionArrival) end
+    pcall(RefreshPins, false)
+
   elseif event == "QUEST_TURNED_IN" then
     -- v1.1.0 chain navigation auto-advance.
     local turnedId = ...
     pcall(FF.ChainNavAdvance, turnedId)
     if panel and panel:IsShown()
-       and (panelTab == "quests" or panelTab == "reps") then
+       and (panelTab == "dungeons" or panelTab == "reps") then
       RefreshPanel()
     end
 
@@ -5938,6 +11995,20 @@ local function OnEventHandler(_, event, ...)
       pcall(FF.ChainNavAdvance, chainNav.currentId)
     end
 
+  elseif event == "PLAYER_DEAD" then
+    pcall(FF.OnPlayerDeath, "PLAYER_DEAD")
+  elseif event == "PLAYER_UNGHOST" then
+    pcall(FF.OnPlayerResurrect, "PLAYER_UNGHOST")
+  elseif event == "PLAYER_ALIVE" then
+    -- Fires on release-spirit too: only a real resurrect (alive
+    -- and not ghost) resumes the route.
+    if FF.corpseRun and not FF.IsDeadOrGhost() then
+      pcall(FF.OnPlayerResurrect, "PLAYER_ALIVE")
+    elseif not FF.corpseRun and FF.IsDeadOrGhost() then
+      pcall(FF.OnPlayerDeath, "PLAYER_ALIVE-ghost")
+    end
+  elseif event == "PLAYER_ENTERING_WORLD" then
+    if FF.CheckCorpseState then pcall(FF.CheckCorpseState) end
   elseif event == "PLAYER_REGEN_ENABLED" then
     if pendingMacro then
       local m = pendingMacro; pendingMacro = nil
@@ -5971,6 +12042,31 @@ local function OnEventHandler(_, event, ...)
     local _, targetGUID = ...
     if not IsSecret(targetGUID) then RecordKill(targetGUID) end
 
+  elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+    -- v1.2.7 node counter: every session type, per-profession.
+    if session then
+      local unit, _, spellID = ...
+      if unit == "player" and spellID and not IsSecret(spellID) then
+        local prof = FF.GATHER_SPELL_IDS[spellID]
+        if not prof then
+          local spellName = nil
+          if C_Spell and C_Spell.GetSpellName then
+            spellName = Safe(C_Spell.GetSpellName, spellID)
+          end
+          if not spellName and GetSpellInfo then
+            spellName = Safe(GetSpellInfo, spellID)
+          end
+          if spellName == "Mining" or spellName == "Herbalism"
+             or spellName == "Skinning" or spellName == "Fishing" then
+            prof = spellName
+          end
+        end
+        if prof and FF.RecordNodeHit(prof, "spell") then
+          UpdateHUD()
+        end
+      end
+    end
+
   elseif event == "CHAT_MSG_LOOT" then
     if not session then return end
     local msg = ...
@@ -5978,6 +12074,7 @@ local function OnEventHandler(_, event, ...)
       -- Own loot only: "You receive loot/item: ..." Party members'
       -- loot and crafted items ("You create:") are not farm income.
       if msg:match("^You receive") or msg:match("^You loot") then
+        FF.NoteSessionActivity()
         local itemID = msg:match("|Hitem:(%d+)")
         if itemID then
           itemID = tonumber(itemID)
@@ -5987,6 +12084,34 @@ local function OnEventHandler(_, event, ...)
           if nm then
             session.lootNames = session.lootNames or {}
             session.lootNames[itemID] = nm
+            -- v1.2.7 loot fallback + gathered marking. Ore/herb
+            -- yield counts on any session if no spellcast counted
+            -- the tap; leather/hide only on gathering/free/skinning
+            -- sessions (mobs drop it too). Dedupe in RecordNodeHit
+            -- stops spellcast + loot double-counting one tap, and
+            -- collapses ore+stone+crystal lines into one count.
+            local gprof = FF.ClassifyGatherLoot(nm)
+            local nowGT = (GetTime and Safe(GetTime)) or time()
+            local recentNode = session._lastNodeAt
+              and (nowGT - session._lastNodeAt) >= 0
+              and (nowGT - session._lastNodeAt) < 6
+            local fallbackOK = gprof and (gprof ~= "Skinning"
+              or session.gathering or session.type == "free"
+              or session.prof == "Skinning" or session.kind == "skinning")
+            local counted = false
+            if fallbackOK then
+              counted = FF.RecordNodeHit(gprof, "loot", nowGT)
+            end
+            if counted or recentNode or (fallbackOK and gprof) then
+              -- Yield of a node tap (counted now, or spellcast
+              -- counted it moments ago): tag in the loot ledger.
+              if counted or recentNode then
+                session.lootGathered = session.lootGathered or {}
+                session.lootGathered[itemID] =
+                  (session.lootGathered[itemID] or 0) + count
+              end
+              UpdateHUD()
+            end
           end
         end
       end
@@ -5996,6 +12121,7 @@ local function OnEventHandler(_, event, ...)
     if not session then return end
     local msg = ...
     if msg and not IsSecret(msg) and msg:match("^You") then
+      FF.NoteSessionActivity()
       local g = tonumber(msg:match("(%d+) Gold")) or 0
       local sv = tonumber(msg:match("(%d+) Silver")) or 0
       local cp = tonumber(msg:match("(%d+) Copper")) or 0
@@ -6040,9 +12166,16 @@ local function ForeverFarmSlashHandler(input)
   elseif cmd == "reps" or cmd == "rep" or cmd == "reputations" then
     if not panel then panel = CreatePanel() end
     panel:Show(); SetPanelTab("reps"); RefreshPanel()
-  elseif cmd == "quests" then
+  elseif cmd == "quests" or cmd == "dungeons" or cmd == "dungeon" then
+    local sub = rest:lower()
+    if sub:match("^gold") then dungeonView = "gold"
+    elseif sub:match("^quest") then dungeonView = "quests" end
+    if db and db.settings then db.settings.dungeonView = dungeonView end
     if not panel then panel = CreatePanel() end
-    panel:Show(); SetPanelTab("quests"); RefreshPanel()
+    panel:Show(); SetPanelTab("dungeons"); RefreshPanel()
+  elseif cmd == "favorites" or cmd == "favs" or cmd == "fav" then
+    if not panel then panel = CreatePanel() end
+    panel:Show(); SetPanelTab("favorites"); RefreshPanel()
   elseif cmd == "settings" or cmd == "options" or cmd == "config" then
     if not panel then panel = CreatePanel() end
     panel:Show(); SetPanelTab("settings"); RefreshPanel()
@@ -6065,7 +12198,35 @@ local function ForeverFarmSlashHandler(input)
     if targetButton:IsShown() then targetButton:Hide() else targetButton:Show() end
     Print("Target button " .. (targetButton:IsShown() and "shown" or "hidden") .. " (Shift-drag to move).")
   elseif cmd == "hud" then
-    if hud:IsShown() then hud:Hide() else hud:Show(); UpdateHUD() end
+    local sub = rest:lower():gsub("%s+", "")
+    if sub == "reset" then
+      db.settings.hudScale = 1
+      db.settings.hudWidth = 320; db.settings.hudHeight = 260
+      db.settings.hudFont = "friz"; db.settings.hudFontSize = 12
+      db.settings.hudTextColor = "parchment"
+      db.settings.hudMinimized = false
+      FF.ApplyHudStyle()
+      FF.SetHUDHidden(false)
+      Print("HUD reset (320x260, expanded). Drag corner to resize frame; font in Settings.")
+    elseif sub == "min" or sub == "minimize" then
+      db.settings.hudMinimized = not db.settings.hudMinimized
+      db.settings.hudHidden = false  -- show, but keep minimized state
+      UpdateHUD()
+    elseif sub == "show" or sub == "open" then
+      FF.SetHUDHidden(false)
+      if session then Print("Session HUD shown.")
+      else Print("No session running - HUD appears when a farm session starts.") end
+    elseif sub == "hide" or sub == "close" then
+      FF.SetHUDHidden(true)
+      Print("Session HUD hidden"
+            .. (session and " (session still running). /ffarm hud show to restore." or "."))
+    elseif sub == "toggle" or sub == "" then
+      local shown = FF.ToggleHUD()
+      Print("Session HUD " .. (shown and "shown." or "hidden"
+            .. (session and " (session still running)." or ".")))
+    else
+      Print("Usage: /ffarm hud [show|hide|toggle|min|reset]")
+    end
   elseif cmd == "pins" then
     local sub = rest:lower()
     local sizeArg = sub:match("^size%s+(%a+)$")
@@ -6224,6 +12385,94 @@ local function ForeverFarmSlashHandler(input)
     end
   elseif cmd == "clear" then
     ClearMap()
+  elseif cmd == "waypoint" or cmd == "waypoints"
+      or cmd == "editwaypoints" then
+    local sub = rest:lower():gsub("%s+", "")
+    if cmd == "editwaypoints" or sub == "edit" or sub == "" then
+      FF.EditActiveWaypoints()
+    elseif sub == "add" or sub == "here" then
+      FF.AddWaypointHere()
+    else
+      Print("Usage: /ffarm waypoint [edit|add] - edit active route on the map, or add a waypoint at your current position.")
+    end
+  elseif cmd == "record" or cmd == "rec" then
+    local sub = rest:lower():gsub("%s+", "")
+    local firstWord = rest:lower():match("^(%a+)") or ""
+    if sub == "start" or sub == "" then
+      if FF.recording then FF.StopRecording() else FF.StartRecording() end
+    elseif sub == "stop" or sub == "save" then FF.StopRecording()
+    elseif sub == "point" or sub == "add" then
+      FF.AddRecordPoint(true)
+    elseif firstWord == "marker" or firstWord == "mark" then
+      -- /ffarm record marker [npc|slowfall|flight|portal|note] [label]
+      local tail = rest:gsub("^%a+%s*", "")
+      local mtype = tail:lower():match("^(%a+)")
+      if mtype and FF.MARKER_TYPES[mtype] then
+        FF.AddRecordMarker(mtype, (tail:gsub("^%a+%s*", "")))
+      elseif tail ~= "" then
+        FF.AddRecordMarker("note", tail)
+      else
+        FF.ShowMarkerDialog()
+      end
+    elseif sub == "cancel" or sub == "discard" then FF.CancelRecording()
+    elseif sub == "status" then
+      if FF.recording then
+        Print("Recording in " .. FF.recording.zone .. ": "
+              .. FF.RecordingSummary(FF.recording)
+              .. ". /ffarm record point|marker|stop|cancel")
+      elseif FF.pendingRoute then
+        Print("Recorded route waiting to be saved ("
+              .. #FF.pendingRoute.waypoints .. " waypoints"
+              .. (FF.pendingRoute.laps and FF.pendingRoute.laps > 1
+                  and (", " .. FF.pendingRoute.laps .. " laps, "
+                    .. tostring(FF.pendingRoute.pruned or 0)
+                    .. " detour points pruned") or "")
+              .. "). /ffarm record stop to save it.")
+      else
+        Print("Not recording. /ffarm record start, ride your loop "
+              .. "(2+ laps optimizes it), /ffarm record stop to save.")
+      end
+    else
+      Print("Usage: /ffarm record [start|point|marker|stop|cancel|status]")
+    end
+  elseif cmd == "import" then
+    if rest ~= "" then FF.ImportCustomRouteString(rest)
+    else FF.ShowShareDialog("import") end
+  elseif cmd == "export" then
+    local needle = rest:lower()
+    local found = nil
+    for _, f in ipairs(FF.CustomFarms()) do
+      if needle == "" or f.name:lower():find(needle, 1, true) then
+        found = f break
+      end
+    end
+    if found then FF.ShowShareDialog("export", found)
+    else
+      Print("No custom route to export"
+            .. (needle ~= "" and (" matching \"" .. rest .. "\"") or "")
+            .. ". Record one with /ffarm record start, or expand a "
+            .. "custom route in Farms and hit Export.")
+    end
+  elseif cmd == "data" then
+    local sub = (rest or ""):match("^(%S+)") or ""
+    if sub == "export" then FF.ShowShareDialog("dataExport")
+    elseif sub == "import" then FF.ShowShareDialog("dataImport")
+    elseif sub == "restore" then
+      if db and db.backup and db.backup.data then
+        FF.ShowConfirm("Restore the automatic backup ("
+          .. tostring(db.backup.reason) .. ")?",
+          function() FF.RestoreBackup() end)
+      else Print("No backup saved yet.") end
+    else
+      panelTab = "settings"; filterKind = "settings"
+      if panel then panel:Show(); RefreshPanel() end
+      Print("Data: /ffarm data export|import|restore - or "
+            .. "Settings > Data. Data lives in account "
+            .. "SavedVariables; updating the addon folder "
+            .. "keeps custom routes/favorites/settings.")
+    end
+  elseif cmd == "free" or cmd == "freefarm" or cmd == "roam" then
+    FF.StartFreeFarm()
   elseif cmd == "start" then
     StartSession(rest ~= "" and rest or nil)
   elseif cmd == "stop" then
@@ -6242,19 +12491,27 @@ local function ForeverFarmSlashHandler(input)
   elseif cmd == "status" then
     if session then
       local s = SessionStats()
-      Print(string.format("Session: %s, %.0f min, %d kills, %.1fg/hr actual.",
-        session.farm, s.secs / 60, s.kills, s.gph))
+      Print(string.format("Session: %s, %s farming%s, %d kills, nodes %s, %.1fg/hr actual (%s).",
+        session.farm, FF.FormatDuration(s.farmingSecs),
+        s.travelSecs > 0 and (" (+" .. FF.FormatDuration(s.travelSecs)
+          .. " travel excluded)") or "",
+        s.kills, s.nodeText, s.totalGph,
+        s.gphIncludesTravel and "incl. travel" or "farming time only"))
     else
       Print("No session running. Current mob: " .. (db.currentMob or "none") .. ".")
     end
   else
     Print("Commands:")
-    Print("  /ffarm — panel, last tab (Farms/Quests/Reps/Profs/Settings)")
-    Print("  /ffarm farms|quests|reps|profs|settings — open that tab")
+    Print("  /ffarm — panel, last tab (Farms/Favorites/Dungeons/Reps/Profs/Settings)")
+    Print("  /ffarm farms|favorites|dungeons [gold|quests]|reps|profs|settings — open that tab")
+    Print("  /ffarm quests — alias for Dungeons > Quests")
     Print("  /ffarm scan — re-read character info")
     Print("  /ffarm profs [get|craft] — recipes to get (AH/vendor/rep/quest/drop/trainer) / craft vs sell raw")
     Print("  /ffarm reps — reputation guide (mobs/quests/turn-ins per faction)")
-    Print("  /ffarm macro <mob> / target / button / hud / clear / classdebug / pins [off|force|debug|size small|medium|large]")
+    Print("  /ffarm macro <mob> / target / button / hud [show|hide|toggle|min|reset] / clear / classdebug / pins [off|force|debug|size small|medium|large]")
+    Print("  /ffarm free — free-roam session HUD, no farm/route/nav (also Free Farm button in panel header)")
+    Print("  /ffarm waypoint [edit|add] — edit active route waypoints on the map (HUD Edit waypoints button too), or add a waypoint at your current position")
+    Print("  /ffarm record [start|point|marker|stop|cancel|status] — record a custom route (multi-lap optimizes, markers for NPC steps); /ffarm import|export [name] — share routes by copy/paste string")
     Print("  /ffarm start [name] / stop / status / prices [auto|auctionator|ahledger] / opts marker|mark|pet")
     Print("  /ffarm minimap [show|hide|reset] — minimap button (drag to move)")
     Print("  /ffarm size [reset|700x650] — resizable panel (drag bottom-right corner)")

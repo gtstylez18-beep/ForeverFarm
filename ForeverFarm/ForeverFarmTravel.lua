@@ -1,5 +1,5 @@
 -- ForeverFarmTravel.lua - v0.4.0 Alliance travel planner graph.
--- the tester: the addon should know when to hearthstone, boat, or
+-- tester: the addon should know when to hearthstone, boat, or
 -- gryphon. Nodes = flight points / boat docks / cities (zone +
 -- approx coords). Edges = gryphon flights, boats (avg wait + ride),
 -- Deeprun Tram, with ESTIMATED minutes (labeled as estimates in UI;
@@ -16,9 +16,9 @@
 ForeverFarmTravel = {
   nodes = {
     -- name = { zone=, x=, y= (0-100), kind="fp|boat|city|tram" }
-    ["Stormwind"]        = { zone = "Elwynn Forest", x = 56, y = 62, kind = "city" },
-    ["Ironforge"]        = { zone = "Dun Morogh", x = 55, y = 48, kind = "city" },
-    ["Darnassus"]        = { zone = "Teldrassil", x = 30, y = 56, kind = "city" },
+    ["Stormwind"]        = { zone = "Elwynn Forest", mapZone = "Stormwind City", x = 66, y = 62, tramX = 64, tramY = 8, kind = "city" },
+    ["Ironforge"]        = { zone = "Dun Morogh", mapZone = "Ironforge", x = 55, y = 48, tramX = 77, tramY = 51, kind = "city" },
+    ["Darnassus"]        = { zone = "Teldrassil", mapZone = "Darnassus", x = 30, y = 56, kind = "city" },
     ["Rut'theran Village"] = { zone = "Teldrassil", x = 58, y = 94, kind = "boat" },
     ["Auberdine"]        = { zone = "Darkshore", x = 36, y = 44, kind = "boat" },
     ["Menethil Harbor"]  = { zone = "Wetlands", x = 9, y = 60, kind = "boat" },
@@ -45,6 +45,8 @@ ForeverFarmTravel = {
     ["Gadgetzan"]        = { zone = "Tanaris", x = 51, y = 29, kind = "fp" },
     ["Talrendis Point"]  = { zone = "Azshara", x = 12, y = 78, kind = "fp" },
     ["Moonglade"]        = { zone = "Moonglade", x = 48, y = 67, kind = "fp" },
+    ["Tainted Foothills"] = { zone = "Mount Hyjal", x = 55.1, y = 82.5, kind = "fp" },
+    ["Summit of Eternity"] = { zone = "Mount Hyjal", x = 68.6, y = 44.1, kind = "fp" },
   },
   -- {from, to, minutes, mode} undirected; minutes are estimates.
   edges = {
@@ -93,6 +95,10 @@ ForeverFarmTravel = {
     { "Talrendis Point", "Everlook", 6, "gryphon" },
     { "Darnassus", "Auberdine", 4, "gryphon" },
     { "Theramore", "Cenarion Hold", 10, "gryphon" },
+    -- Mount Hyjal: ride in via Darkwhisper Gorge from Everlook,
+    -- then the in-zone gryphon south <-> Summit.
+    { "Everlook", "Tainted Foothills", 6, "ride" },
+    { "Tainted Foothills", "Summit of Eternity", 3, "gryphon" },
   },
   -- Farm zone -> arrival node (nearest Alliance FP/dock)
   destByZone = {
@@ -120,7 +126,7 @@ ForeverFarmTravel = {
     ["Sunken Temple"] = "Nethergarde Keep",
     ["Shadowfang Keep"] = "Southshore",
     ["Scarlet Monastery"] = "Southshore",
-    ["Mount Hyjal"] = "Everlook",
+    ["Mount Hyjal"] = "Tainted Foothills",
     ["Feralas"] = "Feathermoon Stronghold",
     ["Desolace"] = "Nijel's Point",
     ["Stranglethorn Vale"] = "Booty Bay",
@@ -145,6 +151,32 @@ ForeverFarmTravel = {
     ["Stonetalon Mountains"] = "Stonetalon Peak",
     ["The Barrens"] = "Ratchet",
     ["Thousand Needles"] = "Gadgetzan",
+    ["Stormwind City"] = "Stormwind",
+    ["Ironforge"] = "Ironforge",
+    ["Darnassus"] = "Darnassus",
+    ["Blackrock Mountain"] = "Thorium Point",
+    ["Deadwind Pass"] = "Darkshire",
+    ["Tirisfal Glades"] = "Southshore",
+    ["Silverpine Forest"] = "Southshore",
+    ["Durotar"] = "Ratchet",
+    ["Mulgore"] = "Ratchet",
+    ["Hyjal"] = "Tainted Foothills",
+  },
+  -- Player/farm zone names the client reports differently from the
+  -- graph's node zones (capitals are their own zones; the planner
+  -- seeded NO start node in Stormwind City, so no plan was made
+  -- and the arrow pointed cross-zone at the farm - v1.2.2 fix).
+  zoneAliases = {
+    ["Stormwind City"] = "Elwynn Forest",
+    ["Ironforge"] = "Dun Morogh",
+    ["Darnassus"] = "Teldrassil",
+    ["Orgrimmar"] = "Durotar",
+    ["Undercity"] = "Tirisfal Glades",
+    ["Thunder Bluff"] = "Mulgore",
+    ["Blackrock Mountain"] = "Searing Gorge",
+    ["Theramore Isle"] = "Dustwallow Marsh",
+    ["Hyjal"] = "Mount Hyjal",
+    ["Un'Goro"] = "Un'Goro Crater",
   },
   -- Hearthstone bind city names -> node
   bindNodes = {

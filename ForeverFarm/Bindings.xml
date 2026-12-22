@@ -1,0 +1,17 @@
+<Bindings>
+  <Binding name="FOREVERFARM_RECORD_POINT" header="FOREVERFARM">
+    if SlashCmdList and SlashCmdList["FOREVERFARM"] then SlashCmdList["FOREVERFARM"]("record point") end
+  </Binding>
+  <Binding name="FOREVERFARM_RECORD_TOGGLE">
+    if SlashCmdList and SlashCmdList["FOREVERFARM"] then SlashCmdList["FOREVERFARM"]("record") end
+  </Binding>
+  <Binding name="FOREVERFARM_RECORD_MARKER">
+    if SlashCmdList and SlashCmdList["FOREVERFARM"] then SlashCmdList["FOREVERFARM"]("record marker") end
+  </Binding>
+  <Binding name="FOREVERFARM_WAYPOINT_EDIT">
+    if SlashCmdList and SlashCmdList["FOREVERFARM"] then SlashCmdList["FOREVERFARM"]("waypoint edit") end
+  </Binding>
+  <Binding name="FOREVERFARM_WAYPOINT_ADD">
+    if SlashCmdList and SlashCmdList["FOREVERFARM"] then SlashCmdList["FOREVERFARM"]("waypoint add") end
+  </Binding>
+</Bindings>
